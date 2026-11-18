@@ -71,19 +71,21 @@ def prepare_partial_followup(source_directory,verification_directory,reader):
 
 
 def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_factory,*,execution_ledger=None,on_job_created=None):
-    """Remove the first main image and matching references once when count >6."""
+    """Remove the first main image and matching references before AI review."""
     if policy.config.get('trim_seven_main_before_audit') is not True:return {'status':'NOT_NEEDED','model_requests':0}
     from mye_c_automation.account_coordination import account_lock
     from mye_c_automation.execution_ledger import ExecutionLedger,operation_digest
     from mye_c_automation.executor.local import LocalExecutor
+    from mye_c_automation.main_preprocessing import can_remove_first_main
     from mye_c_automation.plan_compiler import compile_main_count_preflight
     from copy import deepcopy
-    policy.authorize(pid,shop,['DELETE'],execution=True)
+    policy.authorize(pid,shop,[],execution=True)
     account=writer.account_fingerprint()
     with account_lock(account):
         if str(writer.current_shop())!=str(shop):raise ValueError('SHOP_CONTEXT_UNVERIFIED')
         product=writer.product(pid)
-        if len((product.get('images') or {}).get('main') or [])<=6:return {'status':'NOT_NEEDED','model_requests':0}
+        if not can_remove_first_main(product):return {'status':'NOT_NEEDED','model_requests':0}
+        policy.authorize(pid,shop,['DELETE'],execution=True)
         job=manager.create(pid,shop,{'site_save':1,'uploads':0,'translate_title':0},mode='auto_apply')
         job=manager.bind_account(job['job_id'],account);job=manager.bind_input(job['job_id'],product)
         root=manager.directory(job['job_id'])
@@ -142,7 +144,7 @@ def resume_main_count_preflight(manager,job_id,reader):
         finally:ledger.close()
         manager.finish_automatic(job_id,'AUTO_VERIFIED')
         proof=json.loads((root/'main_count_user_rule.json').read_text(encoding='utf-8'))
-        result.update(status='AUTO_VERIFIED',job_id=job_id,model_requests=0,main_count_before=proof['before_count'],main_count_after=proof['after_count'])
+        result.update(status='AUTO_VERIFIED',job_id=job_id,model_requests=0,main_count_before=proof['before_count'],main_count_after=proof['after_count'],removed_url=proof['removed_url'])
         atomic_json(root/'preflight_recovery_verification.json',result)
         return result
 

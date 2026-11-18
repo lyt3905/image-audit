@@ -50,11 +50,9 @@ class MainPreflightTests(unittest.TestCase):
                 expected['skus'][0]['skuImageUrl']=None
                 self.assertEqual(writer.value,expected)
                 self.assertEqual(writer.saves,1)
-                again=run_main_count_preflight(manager,1,7,policy(),writer,lambda:Independent(),execution_ledger=ledger)
-                self.assertEqual(again['status'],'NOT_NEEDED');self.assertEqual(writer.saves,1)
             finally:ledger.close()
 
-    def test_count_other_than_exact_seven_does_not_write(self):
+    def test_empty_and_single_main_lists_do_not_write(self):
         from mye_c_automation.workflow_runner import run_main_count_preflight
         from mye_c_automation.job_manager import JobManager
         with tempfile.TemporaryDirectory() as tmp:
@@ -65,8 +63,7 @@ class MainPreflightTests(unittest.TestCase):
                 def account_fingerprint(self):return 'a'*64
                 def current_shop(self):return 7
             writer=Writer()
-            # Keep the historical test ID; the new no-write boundary is <=6.
-            for count in (0,1,5,6):
+            for count in (0,1):
                 writer.count=count
                 result=run_main_count_preflight(JobManager(Path(tmp)/'jobs'),1,7,policy(),writer,lambda:None)
                 self.assertEqual(result['status'],'NOT_NEEDED')

@@ -17,12 +17,14 @@ from mye_c_automation.resources import resource_path
 
 
 class ProcessWorkflowTests(unittest.TestCase):
-    def fixture(self, root, *, seven=False, partial=False):
+    def fixture(self, root, *, seven=False, partial=False, preflight=False):
         cfg = root/'config'; cfg.mkdir()
         site = dict(base='https://fake/', user='synthetic', pwd='not-a-real-password')
         policy = json.loads(resource_path('config/automation.v2.example.json').read_text())
-        policy.update(enabled=True, pid_allowlist=[1], trim_seven_main_before_audit=True,
+        policy.update(enabled=True, pid_allowlist=[1],
                       allow_snapshot_sku_rows=True, delete_decorated_composites=True)
+        if not (seven or preflight):
+            policy['trim_seven_main_before_audit'] = False
         policy['allow_actions']['AI_REGENERATE'] = False
         # These fixtures mock image responses only; title integration has its
         # own full HTTP fixture and default-flow regression.
@@ -133,6 +135,44 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual(f['counters']['saves'],2)
             self.assertEqual(len(f['writer'].state['images']['main']),6)
             self.assertEqual(f['writer'].state['presale'],True)
+
+    def test_default_preflight_with_three_main_images_saves_before_ai(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,preflight=True)
+            original=f['original']['images']['main']
+            code,result,text=self.invoke(root,f)
+            self.assertEqual(code,0,text)
+            preflight=result['main_count_preflight']
+            self.assertEqual(preflight['status'],'AUTO_VERIFIED')
+            self.assertEqual(preflight['removed_url'],original[0])
+            self.assertEqual(preflight['main_count_after'],2)
+            self.assertEqual(f['writer'].state['images']['main'],original[1:])
+            self.assertTrue(f['events'])
+            self.assertTrue(all(saves==1 for _,saves in f['events']))
+            audit=json.loads((Path(result['evidence_directory'])/'audit_product.json').read_text(encoding='utf-8'))
+            self.assertEqual(audit['images']['main'],original[1:])
+
+    def test_preflight_readback_mismatch_stops_ai_until_resume_verifies_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,preflight=True)
+            reader=f['reader']
+            def stale_readback(config):
+                client=reader(config)
+                if len(f['readers'])==2:
+                    client.product=lambda pid: copy.deepcopy(f['original'])
+                return client
+            f['reader']=stale_readback
+            code,first,text=self.invoke(root,f)
+            self.assertEqual(code,3,text)
+            self.assertEqual(first['phase'],'main_count_preflight')
+            self.assertEqual(f['counters']['model_calls'],0)
+            self.assertEqual(f['counters']['saves'],1)
+            code,result,text=self.invoke(root,f,'--resume',first['job_id'])
+            self.assertEqual(code,0,text)
+            self.assertEqual(result['main_count_preflight']['status'],'AUTO_VERIFIED')
+            self.assertGreater(f['counters']['model_calls'],0)
+            self.assertEqual(f['counters']['saves'],2)
+            self.assertEqual(f['writer'].state['images']['main'],f['original']['images']['main'][1:])
 
     def test_review_is_terminal_partial_and_is_never_forced_into_clean(self):
         with tempfile.TemporaryDirectory() as tmp:

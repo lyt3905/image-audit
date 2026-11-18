@@ -151,12 +151,12 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
                     nonlocal preflight_job
                     preflight_job=value
                     atomic_json(manager.directory(value['job_id'])/'process_invocation.json',dict(url=url,pid=pid,shop=shop,mode=mode,policy_sha256=policy.sha256,phase='main_count_preflight'))
-                    _progress(manager.directory(value['job_id']),'正在处理超过六张主图的预处理；随后继续图片审核。')
+                    _progress(manager.directory(value['job_id']),'正在删除原首图并核验保存结果，随后开始 AI 审核。')
                 try:preflight=run_main_count_preflight(manager,pid,shop,policy,_writer(config),independent,on_job_created=created)
                 except Exception:
                     if preflight_job:
                         path=manager.directory(preflight_job['job_id']);journal=_load(path/'local_execution.json') if (path/'local_execution.json').exists() else {}
-                        if journal.get('state')=='APPLY_UNKNOWN':
+                        if journal.get('state') in {'APPLY_UNKNOWN','STRUCTURE_CHECKED'}:
                             return dict(status='APPLY_UNKNOWN',technical_status='APPLY_UNKNOWN',phase='main_count_preflight',job_id=preflight_job['job_id'],pid=pid,shop=shop,retry_save_allowed=False,evidence_directory=str(path))
                     raise
             limits=dict(ai_requests=policy.config['max_ai_requests_per_job'],full_resolution_images=10000,site_save=1)

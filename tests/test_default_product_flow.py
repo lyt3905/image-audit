@@ -44,8 +44,8 @@ class DefaultProductFlowTests(unittest.TestCase):
         finally:ledger.close()
         return result,writer,events,original,manager
 
-    def test_more_than_six_removes_one_target_and_all_its_product_references(self):
-        for count in [7,8,10]:
+    def test_removes_first_target_and_all_its_product_references(self):
+        for count in [2,5,6,7,8,10]:
             with self.subTest(count=count),tempfile.TemporaryDirectory() as d:
                 result,writer,events,before,_=self.run_preflight(d,count)
                 self.assertEqual(result['status'],'AUTO_VERIFIED')
@@ -59,10 +59,13 @@ class DefaultProductFlowTests(unittest.TestCase):
                 self.assertEqual(result['main_count_before'],count);self.assertEqual(result['main_count_after'],count-1)
                 self.assertTrue(writer.value['presale']);self.assertEqual(writer.value['status'],before['status'])
 
-    def test_six_or_fewer_never_writes(self):
-        for count in [1,5,6]:
-            with self.subTest(count=count),tempfile.TemporaryDirectory() as d:
-                result,writer,_,before,_=self.run_preflight(d,count)
+    def test_only_main_image_is_preserved_even_with_duplicate_references(self):
+        single=fixture(1)
+        repeated=copy.deepcopy(single)
+        repeated['images']['main']*=2
+        for product in [single,repeated]:
+            with tempfile.TemporaryDirectory() as d:
+                result,writer,_,before,_=self.run_preflight(d,1,product=product)
                 self.assertEqual(result['status'],'NOT_NEEDED');self.assertEqual(writer.saves,0);self.assertEqual(writer.value,before)
 
     def test_matching_only_detail_and_sku_pools_can_become_empty_without_deleting_sku(self):

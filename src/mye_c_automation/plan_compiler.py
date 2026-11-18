@@ -80,15 +80,13 @@ def compile_reviewed_sku_plan(directory,job,product,policy,source_directory,*,fe
 
 
 def compile_main_count_preflight(directory,job,product,policy):
-    """Compile the explicit user count rule, without inventing an AI judgement."""
-    from copy import deepcopy
+    """Compile the first-main rule without an AI judgement."""
     from mye_c_automation.final_state import pre_apply_validate
     if policy.config.get('trim_seven_main_before_audit') is not True:raise ValueError('MAIN_PREFLIGHT_NOT_AUTHORIZED')
     policy.authorize(job['pid'],job['shop_id'],['DELETE'],execution=True)
-    images=deepcopy(product.get('images') or {})
     from mye_c_automation.main_preprocessing import recipe,transformed,FIELD
     cleanup=recipe(product);images=transformed(product,cleanup)['images'];removed=cleanup['removed_url'];root=Path(directory)
-    proof=dict(rule='USER_MAIN_COUNT_OVER_SIX',source='EXPLICIT_USER_POLICY',removed_pool='main',removed_index=0,
+    proof=dict(rule='USER_DELETE_FIRST_MAIN_BEFORE_AUDIT',source='EXPLICIT_USER_POLICY',removed_pool='main',removed_index=0,
         removed_url=removed,before_count=cleanup['before_count'],after_count=cleanup['after_count'],state_sha256=canonical_state_hash(product),
         policy_sha256=policy.sha256,model_requests=0,recipe=cleanup,scope='matching main/detail/body/SKU URL references only')
     atomic_json(root/'main_count_user_rule.json',proof);atomic_json(root/'audit_product.json',product)
@@ -100,7 +98,7 @@ def compile_main_count_preflight(directory,job,product,policy):
         automation={'policy_sha256':policy.sha256,'actions':['DELETE']})
     plan=validate_plan(plan);checked=pre_apply_validate(product,plan)
     if not checked['ok']:raise ValueError('MAIN_PREFLIGHT_FINAL_STATE:'+repr(checked['errors']))
-    compiled=dict(ok=True,status='PLAN_READY',read_only=False,plan_sha256=plan_hash(plan),stage='BEFORE_MODEL_MAIN_COUNT_RULE')
+    compiled=dict(ok=True,status='PLAN_READY',read_only=False,plan_sha256=plan_hash(plan),stage='BEFORE_MODEL_FIRST_MAIN_REMOVAL')
     atomic_json(root/'plan.v2.json',plan);atomic_json(root/'compiled_plan.json',compiled)
     return plan,compiled
 

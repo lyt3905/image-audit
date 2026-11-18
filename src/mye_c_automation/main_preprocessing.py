@@ -33,8 +33,9 @@ def verify_receipt(directory,plan):
     def read(name):return json.loads((prior/name).read_text(encoding='utf-8'))
     job=read('job.json');proof=read('main_count_user_rule.json');source=read('audit_product.json')
     expected_after=read('expected_after.json')
-    if (prior/'independent_preflight_verification.json').is_file():
-        verified=read('independent_preflight_verification.json').get('ok') is True
+    initial_verification=prior/'independent_preflight_verification.json'
+    if initial_verification.is_file() and read(initial_verification.name).get('ok') is True:
+        verified=True
         observed=read('independent_after.json')
     else:
         recovery=read('preflight_recovery_verification.json')
@@ -57,15 +58,20 @@ def verify_receipt(directory,plan):
 def validate_recipe(value):
     if (not isinstance(value,dict) or set(value)!={'schema','removed_url','before_count','after_count'} or
         value.get('schema')!='main-reference-cleanup/v1' or not isinstance(value.get('removed_url'),str) or
-        not value['removed_url'] or type(value.get('before_count')) is not int or value['before_count']<=6 or
+        not value['removed_url'] or type(value.get('before_count')) is not int or value['before_count']<=1 or
         type(value.get('after_count')) is not int or not 0<value['after_count']<value['before_count']):
         raise ValueError('INVALID_MAIN_REFERENCE_CLEANUP')
     return value
 
 
+def can_remove_first_main(before):
+    urls=(before.get('images') or {}).get('main') or []
+    return any(url!=urls[0] for url in urls[1:])
+
+
 def recipe(before):
     urls=(before.get('images') or {}).get('main') or []
-    if len(urls)<=6:raise ValueError('MAIN_PREFLIGHT_REQUIRES_OVER_SIX')
+    if not can_remove_first_main(before):raise ValueError('MAIN_PREFLIGHT_REQUIRES_REMAINING_MAIN')
     return validate_recipe(dict(schema='main-reference-cleanup/v1',removed_url=urls[0],
         before_count=len(urls),after_count=sum(u!=urls[0] for u in urls)))
 
