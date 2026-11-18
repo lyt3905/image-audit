@@ -81,14 +81,11 @@ class VisualQualityInspector:
         item['reason']=(item.get('reason') or '')+'\nprotected_region_comparison (pixel measurements, not a quality verdict): '+json.dumps(summary,sort_keys=True)
         from mye_c_automation.model_config import review_models
         models=review_models(self.judge.models)
-        staged=(observation or {}).get('schema_version')=='image-review.staged-v1'
-        if staged:
-            try:
-                response=self.judge.request_vision_phase('quality',item,safe_payload({},context)['context'])
-                row=dict(response['result'],task_type='image_quality_v2',item_id=item['id'],evidence_ids=item['evidence_ids'])
-                result=dict(status='CLEAN' if row['decision']=='MATCH' and not row['abstain'] else 'NEEDS_REVIEW',results=[row],models=list(models),staged_evidence=response)
-            except (ValueError,OSError,TypeError,KeyError) as exc:result=dict(status='NEEDS_REVIEW',results=[],models=list(models),error=str(exc))
-        else:result=self.judge.classify('image_quality_v2',item,safe_payload({},context)['context'],models=models,attempts=1)
+        try:
+            response=self.judge.request_vision_phase('quality',item,safe_payload({},context)['context'])
+            row=dict(response['result'],task_type='image_quality_v2',item_id=item['id'],evidence_ids=item['evidence_ids'])
+            result=dict(status='CLEAN' if row['decision']=='MATCH' and not row['abstain'] else 'NEEDS_REVIEW',results=[row],models=list(models),staged_evidence=response)
+        except (ValueError,OSError,TypeError,KeyError) as exc:result=dict(status='NEEDS_REVIEW',results=[],models=list(models),error=str(exc))
         rows=result.get('results',[])
         ok=(result.get('status')=='CLEAN' and len(rows)==1 and result.get('models')==list(models) and all(r.get('decision')=='MATCH' and not r.get('abstain') and all(r['checks'].values()) for r in rows))
         status='PASS' if ok else 'FAIL_UNKNOWN'
@@ -100,7 +97,7 @@ class VisualQualityInspector:
             ok=False
             if status!='FAIL_IDENTITY':status='FAIL_WATERMARK_REMAINS'
         elif guard['status']=='UNRESOLVED':ok=False;status='FAIL_UNKNOWN'
-        output=dict(checked,ok=ok,quality_status=status,judgement=result,pixel_residual_guard=guard,confidence_policy='NOT_REQUESTED' if staged else 'RECORD_ONLY',evidence_ids=item['evidence_ids'])
+        output=dict(checked,ok=ok,quality_status=status,judgement=result,pixel_residual_guard=guard,confidence_policy='NOT_REQUESTED',evidence_ids=item['evidence_ids'])
         output.update(protected_region_comparison=comparison,protection_review_status='PASS' if ok else 'NOT_PASSED',
             protection_comparison_path=str(comparison_path),protection_comparison_sha256=sha256(comparison_path))
         atomic_json(self.evidence/(item['id']+'.json'),output)

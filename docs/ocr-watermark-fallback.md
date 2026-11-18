@@ -37,3 +37,21 @@ RapidOCR及其ONNX运行依赖已加入正常安装依赖，使用其随包模�
 完整Fake主链覆盖首轮掩膜失败、实际质量失败、备选通过后上传保存及独立回读、第二轮失败零上传、两轮原图像素一致、首轮通过不启用OCR、显式关闭、授权拒绝及证据篡改。安装隔离测试禁止读取原Skill和开发源码。
 
 当前本地验证另对五张冻结真实图运行新OCR和当前适配器，复用此前模型编号选择，未新增真实模型调用。三张候选与此前通过真实复核的候选字节一致，但不记为新的真实模型复核；另外两张明确待复核。具体统计与最终回归见reports/ocr-fallback-integration-report.md。
+
+
+## GPU 运行环境
+
+商品去水印的 OCR 备选要求检测、方向分类和识别三个阶段启用 GPU。
+ONNX Runtime 优先选择 CUDA，Windows 可使用 DirectML。
+没有 GPU provider、引擎初始化失败或执行出错时，该图片留待复核。
+
+Windows 可在项目虚拟环境完成安装后启用 DirectML：
+
+```powershell
+.venv/Scripts/python.exe -m pip install --no-deps onnxruntime-directml
+.venv/Scripts/python.exe -c "from onnxruntime import get_available_providers; print(get_available_providers())"
+```
+
+RapidOCR 的依赖声明会安装 CPU 版 ONNX Runtime。两种发行包共享同一模块路径。
+若之后更新依赖导致 DirectML provider 消失，在该虚拟环境重新安装 DirectML 版。
+实际使用的 provider 会写入 OCR 备选证据。

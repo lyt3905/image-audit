@@ -63,8 +63,7 @@
     },
     "vision_protocol": {
       "enum": [
-        "staged-v1",
-        "legacy-v2"
+        "staged-v1"
       ]
     }
   }

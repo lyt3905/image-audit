@@ -68,7 +68,7 @@ def validate_config(config):
             'models': list(models), 'max_output_tokens': config['max_output_tokens'],
             'retries': config['retries'], 'timeout': config['timeout']}
     if 'vision_protocol' in config:
-        if config['vision_protocol'] not in ('staged-v1','legacy-v2'): _invalid('vision_protocol')
+        if config['vision_protocol'] != 'staged-v1': _invalid('vision_protocol')
         normalized['vision_protocol']=config['vision_protocol']
     if 'reasoning_effort' in config:normalized['reasoning_effort']=config['reasoning_effort']
     if 'image_concurrency' in config:normalized['image_concurrency']=config['image_concurrency']

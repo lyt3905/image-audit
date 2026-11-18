@@ -113,7 +113,7 @@ def write(directory,job,status,result,writer=None,inspector=None):
     if job.get('image_workflow')=='v2' and isinstance(quality,dict):
         from copy import deepcopy
         quality=deepcopy(quality)
-        quality['calls']=[c for c in quality.get('calls',[]) if c.get('task_type') not in {'image_action_decision','title_rewrite'}]
+        quality['calls']=[c for c in quality.get('calls',[]) if c.get('task_type') not in {'image_action_decision','vision_initial','title_rewrite'}]
         quality['requests']=sum(c.get('called') is True for c in quality['calls'])
         quality['cache_hits']=sum(c.get('status')=='CACHE_HIT' for c in quality['calls'])
         quality['usage_available']=all(c.get('total_tokens') is not None for c in quality['calls'] if c.get('called'))

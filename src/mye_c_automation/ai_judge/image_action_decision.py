@@ -247,24 +247,8 @@ def _business(row):
         product_identity={k:row['product_identity'][k] for k in ('same_product_as_context','structure_match')},
         sku_suitability=row['sku_suitability'],subject_complete=row['subject_complete'],clear=row['clear'],toy_present=row['toy_present'])
 
-def decide(client,item,context):
-    """One DeepSeek observation; listing identity fields are recorded only."""
-    if getattr(client,'vision_protocol','legacy-v2')=='staged-v1':
-        from .staged_vision import decide as staged_decide
-        return staged_decide(client,item,context)
-    from .client import safe_payload
-    from mye_c_automation.model_config import review_models
-    context=safe_payload({},context)['context']
-    models=review_models(client.models)
-    rows=[];reasons=[];differences={};geometry=[]
-    for model in models:
-        response=client.classify('image_action_decision',item,context,models=(model,),attempts=1+getattr(client,'vision_retry_limit',0))
-        values=response.get('results',[]);rows.append(values[0] if values and values[0] else None)
-    chosen=deepcopy(next((r for r in rows if r),None))
-    adjustments=[]
-    if not all(rows):reasons.append('MODEL_OUTPUT_INCOMPLETE')
-    for row in ([chosen] if chosen else []):
-        if not decisive(row):reasons.append('MODEL_NOT_DECISIVE')
-    action=chosen['decision'] if chosen and not reasons else 'REVIEW'
-    return dict(decision=action,observation=chosen,results=rows,policy_adjustments=adjustments,decision_authority='MODEL',models=list(models),confidence_policy=CONFIDENCE_POLICY,normalized_results=[_business(r) if r else None for r in rows],
-                field_differences=differences,geometry_differences=geometry,reason_codes=sorted(set(reasons)) or (['VISION_UNRESOLVED'] if action=='REVIEW' else []),second_model_called=False)
+def decide(client, item, context):
+    """Run the staged initial review for every product image."""
+    from .staged_vision import decide as staged_decide
+
+    return staged_decide(client, item, context)

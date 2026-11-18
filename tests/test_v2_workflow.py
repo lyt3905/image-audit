@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from PIL import Image,ImageDraw
-from test_v2_vision import observation
+from test_v2_vision import observation, staged_reply
 from test_auto_decision import CONFIG
 from mye_c_automation.automation_policy import AutomationPolicy, ACTIONS
 from mye_c_automation.job_manager import JobManager
@@ -79,21 +79,33 @@ class V2WorkflowTests(unittest.TestCase):
         calls=[]
         def transport(model,item,context):
             self.assertNotIn('descriptionJson',context);self.assertNotIn('scene',json.dumps(item));calls.append(item['task_type'])
-            if item['task_type']=='image_quality_v2':
+            phase=item['task_type'].removeprefix('vision_')
+            if phase=='quality':
                 checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts')}
                 if quality_fail:checks['identity_preserved' if quality_fail=='identity' else 'overlay_removed']=False
-                result=dict(task_type=item['task_type'],item_id=item['id'],confidence=.95,abstain=False,decision='MATCH',evidence_ids=item['evidence_ids'],checks=checks)
+                result=dict(task_type=item['task_type'],item_id=item['id'],confidence=.95,abstain=False,decision='MATCH',checks=checks)
+                if quality_fail is True:
+                    result['residual_watermarks'] = [dict(
+                        watermark_id='residual', group_id='g0', action='REMOVE_TEXT',
+                        kind='STORE_WATERMARK', owner='THIRD_PARTY_STORE',
+                        content_type='TEXT', bbox=[.024,.925,.053,.94])]
+
             else:
-                action=digest_actions[item['sha256']];result=observation(item,action)
+                action=digest_actions[item['sha256']];result=observation(dict(item,image_type='MAIN',evidence_ids=['SOURCE']),action)
                 if box and item['sha256']==hashlib.sha256(assets[urls[-1]]).hexdigest():
                     result.update(visual_class='TOY_WITH_RETAIL_BOX',retail_box_status='PRESENT',retail_box_bbox=[.6,.1,.9,.6],retail_box_confidence=.8,box_relation='SAME_PRODUCT')
                     result['sku_suitability'].update(is_retail_box_photo=True,recommended_group='WITH_RETAIL_BOX')
                 if action=='REMOVE_TEXT':result['watermarks']=[dict(kind='STORE_WATERMARK',bbox=[.02,.92,.12,.95],confidence=.95,preserve_overlap_risk='LOW')]
                 if observation_transform:result=observation_transform(result,item)
-            return {'choices':[{'message':{'content':json.dumps(result)}}],'usage':{'prompt_tokens':20,'completion_tokens':20,'total_tokens':40}}
+            return {'choices':[{'message':{'content':json.dumps(staged_reply(result,phase))}}],'usage':{'prompt_tokens':20,'completion_tokens':20,'total_tokens':40}}
         judge=JudgeClient(budget,directory/'cache',transport=transport,retries=0)
         from mye_c_automation.visual_quality import VisualQualityInspector
         inspector=VisualQualityInspector(directory,job,judge=judge)
+        if not options.get('lama_model_path'):
+            def synthetic_lama(image, mask):
+                import cv2
+                return cv2.inpaint(image, mask, 3, cv2.INPAINT_TELEA)
+            inspector.lama_backend = synthetic_lama
         if edit_backend:
             def edit(source,context,obs,dest):
                 self.assertNotIn('descriptionJson',context)
@@ -131,7 +143,7 @@ class V2WorkflowTests(unittest.TestCase):
             self.assertEqual(s['result']['status'],'PARTIALLY_AUTO_FIXED')
             self.assertEqual(len(s['product']['images']['main']),2)
             self.assertEqual(s['product']['descriptionJson'],s['original']['descriptionJson'])
-            self.assertEqual(s['calls'].count('image_action_decision'),3)
+            self.assertEqual(s['calls'].count('vision_initial'),3)
 
     def test_remove_text_dedup_upload_and_readback(self):
         with tempfile.TemporaryDirectory() as root:

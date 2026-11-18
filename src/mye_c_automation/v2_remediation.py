@@ -78,9 +78,13 @@ def prepare(directory,job,policy,gate):
                     from mye_c_automation.ai_judge.staged_vision import plan,effective
                     folder=root/'v2_candidates'/digest/'planning'
                     o=effective(root,digest,result) if (folder/'binding.json').exists() else plan(inspector.judge,content['file'],o,folder,product)
-                use_ocr=action=='REMOVE_TEXT' and options.get('watermark_processing',{}).get('ocr_fallback',True)
+                from mye_c_automation.watermark_processing.translucent import try_repair as try_translucent
+                use_translucent = action == 'REMOVE_TEXT' and bool(o.get('translucent_text'))
+                use_ocr=not use_translucent and action=='REMOVE_TEXT' and options.get('watermark_processing',{}).get('ocr_fallback',True)
                 stages=['REMOVE_TEXT','REMOVE_TEXT'] if action=='REMOVE_TEXT' else ['AI_REGENERATE']
-                if action=='REMOVE_TEXT' and not use_ocr and policy.permits('AI_REGENERATE') and (getattr(inspector,'image_edit_backend',None) is not None or options.get('image_edit')):
+                if use_translucent:
+                    stages = ['REMOVE_TEXT']
+                if action=='REMOVE_TEXT' and not use_translucent and not use_ocr and policy.permits('AI_REGENERATE') and (getattr(inspector,'image_edit_backend',None) is not None or options.get('image_edit')):
                     stages.append('AI_REGENERATE')
                 local_failed=False
                 current_observation=o;mask_source=None;prior_mask=None
@@ -104,10 +108,15 @@ def prepare(directory,job,policy,gate):
                                 local_lama.input_contract=getattr(loaded_lama,'input_contract','INJECTED_BACKEND')
                                 return loaded_lama(image,mask)
                             local_lama.model_sha256=options.get('lama_model_sha256') or getattr(loaded_lama,'model_sha256',None)
-                            repair=remove_text(content['file'],current_observation,dest,rights=options['rights'],
-                                algorithm='LAMA_INPAINT' if prior_mask or ocr_ref else 'OPENCV_NS' if attempt else None,
-                                lama=local_lama,max_area=options['max_mask_area'],cache_dir=root.parent/'repair_cache',
-                                mask_source=mask_source,prior_mask=prior_mask,processing_policy=options.get('watermark_processing'))
+                            backend = local_lama if loaded_lama is not None or options.get('lama_model_path') else None
+                            if use_translucent:
+                                repair = try_translucent(content['file'],o,dest,
+                                                         max_mask_area=options['max_mask_area'],lama=backend)
+                            else:
+                                repair=remove_text(content['file'],current_observation,dest,rights=options['rights'],
+                                    algorithm='LAMA_INPAINT' if prior_mask or ocr_ref else 'OPENCV_NS' if attempt else None,
+                                    lama=backend,max_area=options['max_mask_area'],cache_dir=root.parent/'repair_cache',
+                                    mask_source=mask_source,prior_mask=prior_mask,processing_policy=options.get('watermark_processing'))
                         else:
                             backend=getattr(inspector,'image_edit_backend',None)
                             model=getattr(inspector,'image_edit_model',None)
@@ -136,6 +145,8 @@ def prepare(directory,job,policy,gate):
                         quality.append(dict(checked,repair=repair,source_sha256=digest,action=attempt_action,attempt=attempt+1))
                         if checked.get('ok'):
                             asset=dict(path=str(Path(repair['output_path']).relative_to(root)),sha256=repair['output_sha256']);action=attempt_action;break
+                        if use_translucent:
+                            break
                         if use_ocr and attempt==0:
                             # Replacement attempt, never accumulate damage or add
                             # a third residual/regeneration stage after OCR.
@@ -157,7 +168,7 @@ def prepare(directory,job,policy,gate):
                     except (ValueError,OSError,ImportError,KeyError,TypeError,RuntimeError,cv2.error) as exc:
                         quality.append(dict(ok=False,source_sha256=digest,action=attempt_action,attempt=attempt+1,error_type=type(exc).__name__,reason=str(exc)))
                         if sha256(content['file'])!=digest:raise ValueError('ORIGINAL_CHANGED') from exc
-                        if attempt_action=='AI_REGENERATE':raise
+                        if attempt_action=='AI_REGENERATE' or use_translucent:raise
                         if use_ocr and attempt==0:
                             from mye_c_automation.watermark_processing.ocr_fallback import eligible_failure
                             if not eligible_failure(str(exc)):break
@@ -375,6 +386,9 @@ def verify(root,row,product):
             from mye_c_automation.watermark_processing.ocr_fallback import verify_fallback
             verify_fallback(root,repair,source['file'],bound_observation)
         if repair.get('mask_path') and sha256(repair['mask_path'])!=repair['mask_sha256']:raise ValueError('V2_MASK_CHANGED')
+        from mye_c_automation.watermark_processing.translucent import ALGORITHM, verify_protection
+        if repair.get('algorithm') == ALGORITHM:
+            verify_protection(source['file'],path,repair['mask_path'],bound_observation,repair)
         if repair.get('protection_overlap_trial'):
             from mye_c_automation.image_repairs_v2 import protected_region_comparison
             actual=protected_region_comparison(source['file'],path,bound_observation,repair.get('mask_path'))

@@ -18,18 +18,49 @@ from mye_c_automation.ai_judge.image_action_decision import mark_disposition
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,allow_nan=False).encode()).hexdigest()
 
+def gpu_ocr():
+    try:
+        from onnxruntime import get_available_providers
+        from rapidocr_onnxruntime import RapidOCR
+    except ImportError as exc:
+        raise ValueError('OCR_GPU_RUNTIME_UNAVAILABLE') from exc
+
+    available = get_available_providers()
+    if 'CUDAExecutionProvider' in available:
+        provider, flag = 'CUDAExecutionProvider', 'cuda'
+    elif 'DmlExecutionProvider' in available:
+        provider, flag = 'DmlExecutionProvider', 'dml'
+    else:
+        raise ValueError('OCR_GPU_PROVIDER_UNAVAILABLE')
+
+    options = {f'{stage}_use_{flag}': True for stage in ('det', 'cls', 'rec')}
+    try:
+        engine = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, **options)
+        sessions = (engine.text_det.infer.session, engine.text_cls.infer.session,
+                    engine.text_rec.session.session)
+        if any(session.get_providers()[:1] != [provider] for session in sessions):
+            raise RuntimeError('RapidOCR did not activate GPU for every stage')
+        for session in sessions:
+            session.disable_fallback()
+    except Exception as exc:
+        raise ValueError('OCR_GPU_INITIALIZATION_FAILED') from exc
+    return engine, provider
+
+
 def extract_regions(source):
-    try:from rapidocr_onnxruntime import RapidOCR
-    except ImportError as exc:raise ValueError('OCR_FALLBACK_UNAVAILABLE') from exc
     image=cv2.imdecode(np.frombuffer(Path(source).read_bytes(),np.uint8),cv2.IMREAD_COLOR)
     if image is None:raise ValueError('OCR_FALLBACK_SOURCE_UNREADABLE')
     # Same fixed three passes as the measured experiment, no semantic keywords.
-    engine=RapidOCR(intra_op_num_threads=2,inter_op_num_threads=1)
+    engine, provider = gpu_ocr()
     large=cv2.resize(image,None,fx=2,fy=2,interpolation=cv2.INTER_CUBIC)
     gray=cv2.createCLAHE(clipLimit=2,tileGridSize=(8,8)).apply(cv2.cvtColor(large,cv2.COLOR_BGR2GRAY))
     regions=[];passes=[]
     for name,pixels,scale in [('original',image,1),('upscale2',large,2),('contrast2',cv2.cvtColor(gray,cv2.COLOR_GRAY2BGR),2)]:
-        raw,_=engine(pixels);rows=[]
+        try:
+            raw, _ = engine(pixels)
+        except Exception as exc:
+            raise ValueError('OCR_GPU_INFERENCE_FAILED') from exc
+        rows = []
         for polygon,text,score in raw or []:
             points=(np.asarray(polygon,float)/scale).tolist();row=dict(polygon=points,text=text,score=float(score));rows.append(row)
             candidate=np.array(points,np.float32);matched=None
@@ -41,7 +72,7 @@ def extract_regions(source):
                 matched=dict(id='T'+str(len(regions)+1),polygon=points,observations=[]);regions.append(matched)
             matched['observations'].append(dict(pass_name=name,text=text,score=float(score)))
         passes.append(dict(name=name,rows=rows))
-    return dict(regions=regions,passes=passes)
+    return dict(regions=regions,passes=passes,provider=provider)
 
 def validate_selection(value,regions,observation):
     fields={'remove_groups','keep_ids','uncertain_ids','missed_texts'}

@@ -33,15 +33,17 @@ def _local_inpaint(original,mask,chosen,policy,lama,cache_dir):
 
 
 class RepairRouter:
-    def select(self,parsed,region,policy,algorithm=None):
+    def select(self,parsed,region,policy,algorithm=None,*,prefer_lama=False):
         mask=region['mask'];x0,y0,x1,y1=region['roi'];count=np.count_nonzero(mask)
         mask_area=float(count/mask.size);roi_area=(x1-x0)*(y1-y0)/mask.size
         translucent=any(m.get('opacity',1)<1 for m in region['marks'])
         overlap=any(m.get('subject_overlap') is True for m in region['marks'])
         simple=(parsed.request.get('background_complexity')=='SMOOTH' and not translucent and not overlap
                 and mask_area<=policy['opencv_max_mask_area'] and roi_area<=policy['opencv_max_roi_area'])
-        chosen='OPENCV_TELEA' if simple else 'LAMA_INPAINT'
+        chosen='OPENCV_TELEA' if simple and not prefer_lama else 'LAMA_INPAINT'
         reason='SMALL_SIMPLE_BACKGROUND' if simple else 'COMPLEX_LARGE_TRANSLUCENT_OR_SUBJECT'
+        if prefer_lama:
+            reason='CONFIGURED_LAMA_PREFERRED'
         if algorithm is not None:
             if algorithm not in {'OPENCV_TELEA','OPENCV_NS','LAMA_INPAINT'}:raise ValueError('UNKNOWN_INPAINT_ALGORITHM')
             if not simple and algorithm!='LAMA_INPAINT':raise ValueError('UNSUITABLE_ALGORITHM')
@@ -60,7 +62,7 @@ class InpaintingEngine:
         for r in regions:
             for instance in r['instance_ids']:self.expected_instances[instance]=self.expected_instances.get(instance,0)+1
         for region in regions:
-            chosen,route=router.select(parsed,region,policy,algorithm)
+            chosen,route=router.select(parsed,region,policy,algorithm,prefer_lama=lama is not None)
             x0,y0,x1,y1=region['roi'];original=parsed.pixels[y0:y1,x0:x1].copy();mask=region['mask'][y0:y1,x0:x1].copy()
             core_count=int(np.count_nonzero(mask))
             if region.get('tiled'):mask=union[y0:y1,x0:x1].copy()

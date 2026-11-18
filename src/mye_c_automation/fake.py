@@ -7,15 +7,6 @@ from pathlib import Path
 from PIL import Image,ImageDraw
 import numpy as np
 
-def observation(item,action,marks):
-    return dict(schema_version='image-action-decision.v2',task_type='image_action_decision',item_id=item['id'],image_id=item['id'],
-        image_sha256=item['sha256'],image_type=item['image_type'],evidence_ids=item['evidence_ids'],confidence=0.,abstain=False,
-        decision=action,visual_class='TOY_PRODUCT',retail_box_status='ABSENT',retail_box_confidence=0.,retail_box_bbox=None,
-        box_relation='UNRELATED',toy_present=True,toy_confidence=0.,watermarks=marks,
-        product_identity=dict(same_product_as_context='UNKNOWN',model_visible='UNKNOWN',structure_match='UNKNOWN',color_match='UNKNOWN'),
-        sku_suitability=dict(is_toy_photo=True,is_retail_box_photo=False,recommended_group='WITHOUT_RETAIL_BOX'),
-        subject_complete=True,clear=True,angle='FRONT',background_complexity='SMOOTH',preserve_regions=[],reason='Synthetic fixture observation')
-
 def image_bytes(image):
     buffer=io.BytesIO();image.save(buffer,format='PNG');return buffer.getvalue()
 
@@ -57,7 +48,9 @@ def run_fake(root,scenario='twin',*,with_title=False):
         x,y=rng.integers(160,760,2);draw.rectangle((x,y,x+45,y+65),outline=(250,250,250),width=4)
     other=Image.fromarray(np.random.default_rng(169).integers(20,235,(1000,1000,3),dtype=np.uint8))
     source=clean.copy();draw=ImageDraw.Draw(source)
-    if scenario in {'twin','frame'}:
+    if scenario == 'twin':
+        draw.rectangle((15, 935, 130, 965), fill='red')
+    elif scenario == 'frame':
         draw.rectangle((0,875,1000,1000),fill='red');draw.rectangle((0,0,180,120),fill='red');draw.rectangle((790,0,1000,110),fill='red')
     elif scenario=='repair':
         source=Image.new('RGB',(1000,1000),'white');ImageDraw.Draw(source).rectangle((300,200,700,700),fill='blue')
@@ -81,23 +74,43 @@ def run_fake(root,scenario='twin',*,with_title=False):
         counters['model_calls']+=1
         if item['task_type']=='title_rewrite':
             return dict(choices=[dict(finish_reason='stop',message=dict(content=json.dumps(dict(titleEn='Hot Sale Synthetic Product Action Figures Collection Gifts',modelCode=None,warnings=[])),reasoning_content='Synthetic title thinking'))])
-        if item['task_type']=='image_quality_v2':
-            value=dict(task_type=item['task_type'],item_id=item['id'],confidence=0.,abstain=False,decision='MATCH',evidence_ids=item['evidence_ids'],checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts')})
+        phase = item['task_type']
+        dirty = item['sha256'] == source_sha and scenario != 'keep'
+        if phase == 'vision_quality':
+            from mye_c_automation.ai_judge.image_quality_v2 import CHECKS
+            value = dict(decision='MATCH', abstain=False, checks=dict.fromkeys(CHECKS, True),
+                         residual_watermarks=[], reason='Synthetic quality result')
+        elif phase == 'vision_planning':
+            boxes = [[.01, .93, .15, .97]] if scenario == 'repair' else [
+                [0, 0, .18, .12], [.79, 0, 1, .11], [0, .875, 1, 1]]
+            marks = [dict(watermark_id=f'w{i}', group_id=f'g{i}', kind='STORE_WATERMARK',
+                          owner='THIRD_PARTY_STORE', action='REMOVE_TEXT',
+                          content_type='TEXT', bbox=box) for i, box in enumerate(boxes)]
+            value = dict(watermarks=marks, preserve_regions=[], reason='Synthetic store text')
+        elif phase == 'vision_initial':
+            action = 'DELETE' if dirty and scenario == 'frame' else 'REMOVE_TEXT' if dirty else 'KEEP'
+            value = dict(decision=action, visual_class='TOY_PRODUCT', retail_box_status='ABSENT',
+                         sku_suitability=dict(is_toy_photo=True, is_retail_box_photo=False,
+                                              recommended_group='WITHOUT_RETAIL_BOX'),
+                         abstain=False, reason='Synthetic initial result')
         else:
-            dirty=item['sha256']==source_sha and scenario!='keep'
-            boxes=[[0,0,.18,.12],[.79,0,1,.11],[0,.875,1,1]] if scenario in {'twin','frame'} else [[.01,.93,.15,.97]]
-            marks=[dict(kind='STORE_WATERMARK',owner='UNKNOWN',overlay_role='ADDED_WATERMARK',action='REMOVE_TEXT',bbox=b,confidence=0.,preserve_overlap_risk='LOW') for b in boxes] if dirty else []
-            # This is the synthetic model response, never a program override.
-            action='DELETE' if dirty and scenario=='frame' else 'REMOVE_TEXT' if dirty else 'KEEP'
-            value=observation(item,action,marks)
-        return dict(choices=[dict(message=dict(content=json.dumps(value)))]) # usage unknown, intentionally null
+            raise AssertionError(f'Unexpected Fake task: {phase}')
+        return dict(choices=[dict(finish_reason='stop', message=dict(content=json.dumps(value)))])
     judge=JudgeClient(budget,directory/'judge_cache',transport=transport,retries=0)
     def download(url,path):Path(path).write_bytes(assets[url])
     def auditor(pid,shop,output_dir,site):return download_only(pid,shop,output_dir=output_dir,site=site,downloader=download)
     policy=AutomationPolicy(dict(schema='automation-policy/v1',enabled=True,mode='auto_apply',shop_allowlist=[7],pid_allowlist=[1],max_products_per_run=1,max_site_save_per_job=1,max_uploads_per_job=12,max_ai_requests_per_job=80,allow_actions={k:True for k in ('REPLACE_TWIN','DELETE','REMOVE_TEXT','SKU_ASSIGN')},preserve_product_status=True,require_live_dry_run=True,require_post_write_readback=True,require_content_validation=True,halt_batch_after_unknown_write=True,stop_on_global_integrity_error=True))
     if with_title:policy=AutomationPolicy(dict(policy.config,allow_actions={**policy.config['allow_actions'],'TITLE_REWRITE':True}))
+    inspector = VisualQualityInspector(directory, job, judge=judge)
+    if scenario == 'repair':
+        def synthetic_lama(image, mask):
+            output = image.copy()
+            output[mask > 0] = 255
+            return output
+
+        inspector.lama_backend = synthetic_lama
     try:
-        result=run_automatic(manager,job,policy,writer=writer,auditor=auditor,full_audit_reader=reader,judge=judge,quality_gate=CandidateQualityGate(VisualQualityInspector(directory,job,judge=judge)),**({'independent_reader_factory':writer.readonly_client} if with_title else {}))
+        result=run_automatic(manager,job,policy,writer=writer,auditor=auditor,full_audit_reader=reader,judge=judge,quality_gate=CandidateQualityGate(inspector),**({'independent_reader_factory':writer.readonly_client} if with_title else {}))
     finally:budget.close()
     out=dict(status=result['status'],job_id=job['job_id'],scenario=scenario,**counters,real_model_calls=0,site_reads=0,production_writes=0,report=str(directory/'report_data.json'))
     if with_title:

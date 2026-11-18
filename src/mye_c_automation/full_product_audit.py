@@ -457,7 +457,8 @@ def run_unified_audit(manager,job,reader,*,judge=None,auditor=None):
     from mye_c_automation.budget_manager import BudgetManager
     from mye_c_automation.ai_judge import JudgeClient
     from mye_c_automation.ai_judge.client import safe_payload
-    from mye_c_automation.ai_judge.image_action_decision import decide, SCHEMA_VERSION, PROMPT, CONFIDENCE_POLICY
+    from mye_c_automation.ai_judge.image_action_decision import decide
+    from mye_c_automation.ai_judge.staged_vision import VERSION, phase_prompt
     from mye_c_automation.model_config import review_models
     from mye_c_automation.product_state import canonical_state_hash
     if str(reader.current_shop())!=str(job['shop_id']):raise ValueError('SHOP_CONTEXT_UNVERIFIED')
@@ -508,13 +509,17 @@ def run_unified_audit(manager,job,reader,*,judge=None,auditor=None):
         report['visual_version_replacements']=visual_versions['matches']
         atomic_json(directory/'full_audit_report.json',report)
         atomic_json(directory/'coverage_matrix.json',{'expected_positions':len(rows),'reported_positions':len(rows),'positions':rows})
-        atomic_json(directory/'full_audit_protocol.json',{'schema_version':SCHEMA_VERSION,'prompt_sha256':hashlib.sha256(PROMPT.encode()).hexdigest(),'threshold':None,'confidence_policy':CONFIDENCE_POLICY,'models':list(models),'semantic_source':'AI_VISION_ONLY','decision_authority':'MODEL','program_role':'FIXED_RULES_AND_EXECUTION','included':['images.main','images.detail','images.sku','skus.image_references','Description.body_image_nodes'],'excluded':['Description.text','Description.shopFooter','images.ai','images.scene'],'source_state_sha256':job['input_state_sha256']})
-        if getattr(judge,'vision_protocol','legacy-v2')=='staged-v1':
-            from mye_c_automation.ai_judge.staged_vision import VERSION,phase_prompt
-            protocol=read('full_audit_protocol.json');protocol.update(schema_version=VERSION,confidence_policy='NOT_REQUESTED',
-                prompt_sha256=hashlib.sha256(phase_prompt('initial').encode()).hexdigest(),
-                phase_prompts={p:hashlib.sha256(phase_prompt(p).encode()).hexdigest() for p in ('initial','planning','quality')})
-            atomic_json(directory/'full_audit_protocol.json',protocol)
+        phase_hashes = {phase: hashlib.sha256(phase_prompt(phase).encode()).hexdigest()
+                        for phase in ('initial', 'planning', 'quality')}
+        atomic_json(directory/'full_audit_protocol.json', {
+            'schema_version': VERSION, 'prompt_sha256': phase_hashes['initial'],
+            'phase_prompts': phase_hashes, 'threshold': None, 'confidence_policy': 'NOT_REQUESTED',
+            'models': list(models), 'semantic_source': 'AI_VISION_ONLY', 'decision_authority': 'MODEL',
+            'program_role': 'FIXED_RULES_AND_EXECUTION',
+            'included': ['images.main', 'images.detail', 'images.sku', 'skus.image_references', 'Description.body_image_nodes'],
+            'excluded': ['Description.text', 'Description.shopFooter', 'images.ai', 'images.scene'],
+            'source_state_sha256': job['input_state_sha256'],
+        })
         names=['audit_product.json','audit_raw.json','audit_flags.json','audit_account.json','full_inventory.json','full_ai_queue.json','full_ai_judgements.json','full_ai_metrics.json','full_visual_versions.json','full_audit_report.json','coverage_matrix.json','full_audit_protocol.json']
         if (directory/'download_results.json').is_file():names.append('download_results.json')
         names+=sorted({str(Path(c['file']).relative_to(directory)) for c in inventory['contents'].values()})

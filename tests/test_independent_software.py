@@ -52,7 +52,7 @@ class IndependentSoftwareTests(unittest.TestCase):
             self.assertTrue(deleted)
             for row in deleted:
                 self.assertEqual(row['results'][0]['decision'],'DELETE')
-                self.assertEqual(row['observation'],row['results'][0])
+                self.assertEqual({key: row['observation'][key] for key in row['results'][0]}, row['results'][0])
                 self.assertEqual(row['policy_adjustments'],[])
 
     def test_repair_demo_uploads_once_and_verifies_protected_fields(self):

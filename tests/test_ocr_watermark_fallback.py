@@ -4,6 +4,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 from test_global_watermark_flow import global_observation
+from test_v2_vision import staged_reply
 
 def fixture(root):
     image,o,_=global_observation();source=root/'source.png';Image.fromarray(image).save(source)
@@ -12,6 +13,27 @@ def fixture(root):
     regions=[dict(id='T1',polygon=[[box[0]*w,box[1]*h],[box[2]*w,box[1]*h],[box[2]*w,box[3]*h],[box[0]*w,box[3]*h]],observations=[dict(text='STORE',score=.01)])]
     selection=dict(remove_groups=[dict(text='STORE',ids=['T1'])],keep_ids=[],uncertain_ids=[],missed_texts=[])
     return source,o,regions,selection
+
+def assert_original_inputs(test, result, inputs):
+    rows = json.loads((result['root']/'v2_quality.json').read_text())['items']
+    expected = []
+    for row in rows:
+        repair = row.get('repair')
+        if not repair:
+            continue
+        with Image.open(repair['input_path']) as image:
+            pixels = np.asarray(image.convert('RGB'))
+        regions = repair.get('regions', [])
+        if repair.get('module_result_path'):
+            for region in regions:
+                x0, y0, x1, y1 = region['roi']
+                expected.append(pixels[y0:y1, x0:x1])
+        else:
+            expected.append(pixels)
+    test.assertEqual(len(inputs), len(expected))
+    for actual, original in zip(inputs, expected):
+        test.assertTrue(np.array_equal(actual, original))
+
 
 class OcrFallbackTests(unittest.TestCase):
     def test_invalid_or_duplicated_ids_rejected(self):
@@ -95,15 +117,17 @@ class OcrFallbackTests(unittest.TestCase):
         def transform(row,item):
             if row['decision']=='REMOVE_TEXT':row['watermarks']=copy.deepcopy(o['watermarks']);row['preserve_regions']=copy.deepcopy(o['preserve_regions'])
             return row
-        classify=JudgeClient.classify
+        classify=JudgeClient.request_vision_phase
         def review(client,task,item,context,**kw):
-            if task!='image_quality_v2':return classify(client,task,item,context,**kw)
+            if task!='quality':return classify(client,task,item,context,**kw)
             reviews.append(1);old=client.transport
             def respond(model,evidence,ctx):
                 checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts']}
                 bad=(not first_pass and len(reviews)==1 and not primary_error) or second_bad
                 if bad:checks['identity_preserved']=False
-                return dict(choices=[dict(message=dict(content=json.dumps(dict(task_type=task,item_id=evidence['id'],decision='MISMATCH' if bad else 'MATCH',abstain=False,confidence=.1,evidence_ids=evidence['evidence_ids'],checks=checks))))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
+                row = staged_reply(dict(checks=checks), 'quality')
+                return dict(choices=[dict(message=dict(content=json.dumps(row)))],
+                            usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
             client.transport=respond
             try:return classify(client,task,item,context,**kw)
             finally:client.transport=old
@@ -112,7 +136,7 @@ class OcrFallbackTests(unittest.TestCase):
         def remove(*a,**kw):
             if primary_error and not selections:raise ValueError('GLYPH_TEMPLATE_BACKGROUND')
             return actual_remove(*a,**kw)
-        with patch('mye_c_automation.watermark_processing.ocr_fallback.extract_regions',return_value=dict(regions=r,passes=[])),patch.object(JudgeClient,'select_ocr_regions',select),patch.object(JudgeClient,'classify',review),patch.object(repairs,'remove_text',side_effect=remove),patch.object(repairs,'lama_torchscript',return_value=backend):
+        with patch('mye_c_automation.watermark_processing.ocr_fallback.extract_regions',return_value=dict(regions=r,passes=[])),patch.object(JudgeClient,'select_ocr_regions',select),patch.object(JudgeClient,'request_vision_phase',review),patch.object(repairs,'remove_text',side_effect=remove),patch.object(repairs,'lama_torchscript',return_value=backend):
             result=V2WorkflowTests().scenario(root,['REMOVE_TEXT','KEEP'],rights=rights,asset_images={0:source},observation_transform=transform,
                 image_options={'lama_model_path':str(model),'watermark_processing':{'ocr_fallback':not disable}})
         return result,inputs,reviews,selections
@@ -121,7 +145,7 @@ class OcrFallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             result,inputs,reviews,selections=self.scenario(Path(d))
             self.assertEqual((len(inputs),len(reviews),len(selections)),(2,2,1))
-            self.assertTrue(np.array_equal(inputs[0],inputs[1]));self.assertEqual(result['writer'].uploads,1)
+            assert_original_inputs(self, result, inputs);self.assertEqual(result['writer'].uploads,1)
             self.assertTrue(result['result']['content_validation']['ok'])
             plan=json.loads((result['root']/'plan.v2.json').read_text())
             self.assertTrue(any('ocr-fallback' in r['path'] for r in plan['evidence_refs']))

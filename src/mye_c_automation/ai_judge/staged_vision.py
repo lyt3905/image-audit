@@ -29,7 +29,17 @@ def phase_schema(phase):
                 residual_watermarks=marks,reason=deepcopy(properties['reason']))
         else:raise ValueError('UNKNOWN_VISION_PHASE')
     props['reason']['maxLength']=600
-    return dict(type='object',properties=props,required=list(props),additionalProperties=False)
+    required = list(props)
+    if phase == 'planning':
+        props['translucent_text'] = {
+            'type': 'object', 'additionalProperties': False,
+            'properties': {
+                'watermark_id': {'type': 'string', 'minLength': 1, 'maxLength': 128},
+                'text': {'type': 'string', 'minLength': 3, 'maxLength': 64},
+            },
+            'required': ['watermark_id', 'text'],
+        }
+    return dict(type='object',properties=props,required=required,additionalProperties=False)
 
 def phase_prompt(phase):
     text=(Path(__file__).resolve().parents[1]/'prompts'/('vision_'+phase+'.staged.md')).read_text(encoding='utf-8')
@@ -50,6 +60,11 @@ def validate_phase(phase,row):
                 raise ValueError('BUSINESS_VALIDATION_FAILED:PROTECTED_REMOVAL_CONFLICT')
         for p in row.get('preserve_regions',[]):check_polygon(p)
         if phase=='planning' and not any(m['action']=='REMOVE_TEXT' for m in marks):raise ValueError('BUSINESS_VALIDATION_FAILED:NO_REMOVAL_TARGET')
+        if phase == 'planning' and 'translucent_text' in row:
+            hint = row['translucent_text']
+            if not any(m['watermark_id'] == hint['watermark_id'] and m['action'] == 'REMOVE_TEXT'
+                       and m['content_type'] == 'TEXT' for m in marks):
+                raise ValueError('BUSINESS_VALIDATION_FAILED:TRANSLUCENT_TARGET_UNBOUND')
         if phase=='quality':
             if row['decision']=='MATCH' and (row['abstain'] or not all(row['checks'].values()) or marks):raise ValueError('BUSINESS_VALIDATION_FAILED:QUALITY_CONTRADICTION')
             if marks and (row['checks']['overlay_removed'] or any(m['action']!='REMOVE_TEXT' for m in marks)):raise ValueError('BUSINESS_VALIDATION_FAILED:RESIDUAL_CONTRADICTION')
@@ -63,6 +78,15 @@ def bind_initial(row,item):
 def execution_marks(marks):
     # This is executor configuration, not a fabricated model observation/score.
     return [dict(deepcopy(m),repair_mode='REGION') if m['action']=='REMOVE_TEXT' else deepcopy(m) for m in marks]
+
+def planned_observation(initial, planning):
+    observed = deepcopy(initial)
+    observed.update(watermarks=execution_marks(planning['watermarks']),
+                    preserve_regions=deepcopy(planning['preserve_regions']))
+    if 'translucent_text' in planning:
+        observed['translucent_text'] = deepcopy(planning['translucent_text'])
+    return observed
+
 
 def decide(client,item,context):
     from mye_c_automation.model_config import review_models
@@ -84,7 +108,7 @@ def plan(client,source,observation,directory,context):
     item=dict(id=observation['item_id'],sha256=observation['image_sha256'],image_type=observation['image_type'],local=str(source),evidence_ids=observation['evidence_ids'])
     result=client.request_vision_phase('planning',item,dict(context,_initial_observation={k:observation[k] for k in INITIAL}))
     atomic_json(root/'response.json',result)
-    derived=deepcopy(observation);derived.update(watermarks=execution_marks(result['result']['watermarks']),preserve_regions=deepcopy(result['result']['preserve_regions']))
+    derived = planned_observation(observation, result['result'])
     atomic_json(root/'observation.json',derived)
     atomic_json(root/'binding.json',dict(source_sha256=sha256(source),initial_sha256=fingerprint(observation),response_sha256=sha256(root/'response.json'),observation_sha256=sha256(root/'observation.json')))
     return derived
@@ -100,6 +124,6 @@ def effective(root,digest,result):
     if (binding['source_sha256']!=digest or binding['initial_sha256']!=fingerprint(observed) or binding['response_sha256']!=sha256(folder/'response.json')
         or binding['observation_sha256']!=sha256(folder/'observation.json')):raise ValueError('STAGED_PLAN_UNBOUND')
     validate_phase('planning',response['result'])
-    expected=dict(deepcopy(observed),watermarks=execution_marks(response['result']['watermarks']),preserve_regions=response['result']['preserve_regions'])
+    expected = planned_observation(observed, response['result'])
     if derived!=expected:raise ValueError('STAGED_PLAN_CHANGED')
     return derived

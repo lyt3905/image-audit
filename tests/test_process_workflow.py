@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
-from mye_c_automation.fake import FakeWriter, FakeReader, image_bytes, observation
+from mye_c_automation.fake import FakeWriter, FakeReader, image_bytes
+from test_v2_vision import observation, reply_for_prompt
 from mye_c_automation.resources import resource_path
 
 
@@ -28,9 +29,13 @@ class ProcessWorkflowTests(unittest.TestCase):
         policy['allow_actions']['TITLE_REWRITE'] = False
         model = dict(schema='model-gateway/v1', base_url='http://127.0.0.1:8788/v1',
                      models=['deepseek-v4.1-flash'], max_output_tokens=16384,
-                     retries=0, timeout=150, reasoning_effort='low', image_concurrency=10,vision_protocol='legacy-v2')
+                     retries=0, timeout=150, reasoning_effort='low', image_concurrency=10)
+        weights = root/'fake-lama.pt'
+        weights.write_bytes(b'fixture')
+        image_options = dict(rights='OWNED_OR_LICENSED', lama_model_path=str(weights),
+                             lama_model_sha256=hashlib.sha256(weights.read_bytes()).hexdigest())
         values = {'site.local.json': site, 'automation.local.json': policy,
-                  'model.local.json': model, 'image-options.local.json': dict(rights='OWNED_OR_LICENSED'),
+                  'model.local.json': model, 'image-options.local.json': image_options,
                   'model-key.local.json': dict(VLM_API_KEY='fake-key-do-not-print'),
                   'download.local.json': dict(max_retries=1, retry_base_seconds=0,
                                             retry_max_seconds=0, min_interval_seconds=0)}
@@ -65,7 +70,9 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual(body['model'], 'deepseek-v4.1-flash')
             text = body['messages'][0]['content'][0]['text']
             payload = json.loads(text[text.rfind('{"item":'):])
-            item = payload['item']; self.assertNotIn('descriptionJson', payload['context'])
+            item = payload['item']
+            item.setdefault('task_type', 'image_action_decision')
+            self.assertNotIn('descriptionJson', payload['context'])
             counters['model_calls'] += 1; events.append(('model', counters['saves']))
             if item['task_type'] == 'image_quality_v2':
                 value = dict(task_type=item['task_type'], item_id=item['id'], decision='MATCH',
@@ -74,10 +81,10 @@ class ProcessWorkflowTests(unittest.TestCase):
             else:
                 dirty = actions.get(item['sha256']) == 'REMOVE_TEXT'
                 marks = [dict(kind='STORE_WATERMARK', owner='UNKNOWN', overlay_role='ADDED_WATERMARK',
-                    bbox=[.01,.92,.14,.97], confidence=0., preserve_overlap_risk='LOW')] if dirty else []
-                value = observation(item, 'REVIEW' if item['sha256']==review else 'REMOVE_TEXT' if dirty else 'KEEP', marks)
+                    action='REMOVE_TEXT', bbox=[.01,.92,.14,.97], confidence=0., preserve_overlap_risk='LOW')] if dirty else []
+                value = observation(item, 'REVIEW' if item['sha256']==review else 'REMOVE_TEXT' if dirty else 'KEEP', watermarks=marks)
                 if item['sha256'] in transforms:value=transforms[item['sha256']](value)
-            return io.BytesIO(json.dumps(dict(choices=[dict(message=dict(content=json.dumps(value),
+            return io.BytesIO(json.dumps(dict(choices=[dict(message=dict(content=json.dumps(reply_for_prompt(value,text)),
                 reasoning_content='hidden fake reasoning'))])).encode())
         def open_image(request, *args, **kwargs):
             response=io.BytesIO(assets[request.full_url]);response.headers={'Content-Type':'image/png'};response.status=200;response.code=200
@@ -91,10 +98,14 @@ class ProcessWorkflowTests(unittest.TestCase):
         from mye_c_automation.cli import main
         from mye_c_automation.execution_ledger import ExecutionLedger
         output=io.StringIO()
+        def synthetic_lama(image, mask):
+            import cv2
+            return cv2.inpaint(image, mask, 3, cv2.INPAINT_TELEA)
         with patch.dict(os.environ, {'MYEC_DATA_ROOT':str(root/'runtime')}), \
              patch('mye_c_automation.one_command._writer', return_value=f['writer']), \
              patch('mye_c_automation.one_command._reader', side_effect=f['reader']), \
              patch('mye_c_automation.ai_judge.client._open_model_request', side_effect=f['model']), \
+             patch('mye_c_automation.image_repairs_v2.lama_torchscript', return_value=synthetic_lama), \
              patch('urllib.request.urlopen', side_effect=f['image']), \
              patch('mye_c_automation.execution_ledger.ExecutionLedger', side_effect=lambda:ExecutionLedger(root/'executions.sqlite')), \
              contextlib.redirect_stdout(output):
@@ -281,13 +292,13 @@ class ProcessWorkflowTests(unittest.TestCase):
             clean=Image.fromarray(rng.integers(20,235,(1000,1000,3),dtype=np.uint8))
             for _ in range(45):
                 x,y=rng.integers(160,760,2);ImageDraw.Draw(clean).rectangle((x,y,x+45,y+65),outline='white',width=4)
-            source=clean.copy();ImageDraw.Draw(source).rectangle((0,875,1000,1000),fill='red')
+            source=clean.copy();ImageDraw.Draw(source).rectangle((15,935,130,965),fill='red')
             f['assets']['https://fake/image/0']=image_bytes(source)
             f['assets']['https://fake/image/1']=image_bytes(clean)
             sha=hashlib.sha256(image_bytes(source)).hexdigest()
             f['actions'].clear();f['actions'][sha]='REMOVE_TEXT'
             def banner(value):
-                value['watermarks'][0]['bbox']=[0,.875,1,1]
+                value['watermarks'][0]['bbox']=[.015,.935,.13,.965]
                 return value
             f['transforms'][sha]=banner
             code,result,text=self.invoke(root,f);self.assertEqual(code,0,text)

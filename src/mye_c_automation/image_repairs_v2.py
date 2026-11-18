@@ -276,7 +276,7 @@ def remove_text(source,observation,directory,*,rights,algorithm=None,lama=None,m
         raise
     template_mode=any(mark_disposition(row)=='REMOVABLE' and row.get('repair_mode')=='TEMPLATE_GLYPHS' for row in observation['watermarks'])
     if template_mode and algorithm not in (None,'LAMA_INPAINT'):raise ValueError('GLYPH_REQUIRES_LAMA')
-    algorithm=algorithm or ('OPENCV_TELEA' if not template_mode and ratio<=.04 and observation.get('background_complexity')=='SMOOTH' else 'LAMA_INPAINT')
+    algorithm=algorithm or ('OPENCV_TELEA' if lama is None and not template_mode and ratio<=.04 and observation.get('background_complexity')=='SMOOTH' else 'LAMA_INPAINT')
     if algorithm not in {'LAMA_INPAINT','OPENCV_TELEA','OPENCV_NS'}:raise ValueError('UNKNOWN_INPAINT_ALGORITHM')
     mask_path=root/'mask.png';output_path=root/(algorithm+'.png')
     if source.resolve() in {mask_path.resolve(),output_path.resolve()}:raise ValueError('ORIGINAL_OVERWRITE_FORBIDDEN')

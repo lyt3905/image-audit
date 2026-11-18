@@ -142,7 +142,6 @@ class JudgeClient:
         self.reasoning_effort=config.get('reasoning_effort') if config is not None else None
         # Unconfigured low-level V2 API remains compatible; configured product
         # runs default to the versioned staged protocol, with an explicit opt-out.
-        self.vision_protocol=config.get('vision_protocol','staged-v1') if config is not None else 'legacy-v2'
         self.vision_retry_limit=config.get('vision_retry_limit',0) if config is not None else 0
         concurrency=config.get('image_concurrency',1) if config is not None else (4 if transport is not None else 1)
         if budget._model_policy and budget._model_policy.get('mode')!='RECORD_ONLY':concurrency=1
@@ -164,6 +163,8 @@ class JudgeClient:
         if self.reasoning_effort is not None:self.metrics['reasoning_effort']=self.reasoning_effort
         self.metrics['vision_output_contract']=dict(mode='json_object_local',api_schema_enforced=False,local_full_schema=True)
     def _request(self, model, item, context):
+        if item['task_type'] in {'image_action_decision', 'image_quality_v2'}:
+            raise ValueError('STAGED_VISION_REQUIRED')
         self.budget._load_model_budget()
         key = os.environ.get('VLM_API_KEY')
         if not key: raise ValueError('VLM_API_KEY required')
@@ -171,8 +172,6 @@ class JudgeClient:
         task_prompt=import_module('mye_c_automation.ai_judge.'+item['task_type']).PROMPT
         output_prompt = '' if item['task_type'] in {'watermark','sku_match'} else ' Return JSON task_type,item_id,decision MATCH/MISMATCH/UNCERTAIN,confidence,abstain,evidence_ids.'
         prompt = task_prompt+' Classify evidence. Preserve social signatures, manufacturer branding, product print, photographer credits. Unknown ownership must abstain.'+output_prompt+COMMON_OUTPUT_CONTRACT+' No write instructions. '+json.dumps(safe_payload(item,context),ensure_ascii=False)
-        if item['task_type']=='image_action_decision':
-            prompt=task_prompt+'\n'+json.dumps(safe_payload(item,context),ensure_ascii=False)
         content=[{'type':'text','text':prompt}]
         if item.get('local'):
             sent,metadata=prepare_image(item['local'])

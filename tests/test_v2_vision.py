@@ -9,12 +9,39 @@ from mye_c_automation.ai_judge.client import JudgeClient
 from mye_c_automation.budget_manager import BudgetManager
 
 
-def reply_for_prompt(value,text):
-    """HTTP fixtures obey the requested contract, preserving old assertions."""
+def staged_reply(value, phase):
+    from mye_c_automation.ai_judge.staged_vision import INITIAL
+    from mye_c_automation.ai_judge.image_action_decision import mark_disposition, mark_owner
+
+    if phase == 'initial':
+        return {key: value[key] for key in INITIAL}
+    if phase == 'quality':
+        return dict(decision='MATCH' if all(value['checks'].values()) else 'MISMATCH',
+                    abstain=value.get('abstain', False), checks=value['checks'],
+                    residual_watermarks=staged_reply(dict(watermarks=value.get('residual_watermarks', []),
+                        preserve_regions=[], reason='Fixture review'), 'planning')['watermarks'], reason='Fixture review')
+    marks = []
+    for i, mark in enumerate(value['watermarks']):
+        disposition = mark_disposition(mark)
+        row = dict(watermark_id=mark.get('watermark_id', f'w{i}'),
+                   group_id=mark.get('group_id', f'g{i}'), kind=mark['kind'],
+                   action='REMOVE_TEXT' if disposition == 'REMOVABLE' else 'KEEP',
+                   owner=mark_owner(mark), content_type=mark.get('content_type', 'TEXT'))
+        row.update({k: mark[k] for k in ('bbox', 'polygon') if k in mark})
+        marks.append(row)
+    return dict(watermarks=marks, preserve_regions=value['preserve_regions'], reason=value['reason'])
+
+
+def reply_for_prompt(value, text):
     if '\nOUTPUT_JSON_SCHEMA:\n' in text:
-        schema=json.loads(text.split('\nOUTPUT_JSON_SCHEMA:\n',1)[1].split('\n',1)[0])
-        if set(schema.get('required',[]))=={'decision','visual_class','retail_box_status','sku_suitability','abstain','reason'}:
-            return {k:value[k] for k in schema['required']}
+        schema = json.loads(text.split('\nOUTPUT_JSON_SCHEMA:\n', 1)[1].split('\n', 1)[0])
+        required = set(schema.get('required', []))
+        if required == {'decision', 'visual_class', 'retail_box_status', 'sku_suitability', 'abstain', 'reason'}:
+            return staged_reply(value, 'initial')
+        if required == {'watermarks', 'preserve_regions', 'reason'}:
+            return staged_reply(value, 'planning')
+        if required == {'decision', 'abstain', 'checks', 'residual_watermarks', 'reason'}:
+            return staged_reply(value, 'quality')
     return value
 
 def observation(item, decision='KEEP', **changes):

@@ -8,11 +8,16 @@ def initial(action='KEEP',box=False):
         sku_suitability=dict(is_toy_photo=not box,is_retail_box_photo=box,recommended_group='WITH_RETAIL_BOX' if box else 'WITHOUT_RETAIL_BOX'),abstain=False,reason='Visible source evidence')
 
 class StagedVisionTests(unittest.TestCase):
-    def scenario(self,root,*,quality_bad=False,planning_bad=False,all_keep=False,ocr=False):
+    def scenario(self,root,*,quality_bad=False,planning_bad=False,all_keep=False,ocr=False,translucent=False):
         from test_v2_workflow import V2WorkflowTests
         from test_template_glyph_repair import fixture
         from mye_c_automation.ai_judge.client import JudgeClient
         image,old,_=fixture();source=root/'source.png';Image.fromarray(image).save(source);digest=hashlib.sha256(source.read_bytes()).hexdigest()
+        special_plan = None
+        if translucent:
+            from test_translucent_route import synthetic_image
+            special_plan = synthetic_image(source)
+            digest=hashlib.sha256(source.read_bytes()).hexdigest()
         model=root/'fake.pt';model.write_bytes(b'fake');events=[];constructor=JudgeClient.__init__
         def init(client,*args,**kw):
             transport=kw.get('transport')
@@ -23,6 +28,8 @@ class StagedVisionTests(unittest.TestCase):
                     elif task=='vision_planning':
                         marks=[dict(watermark_id='w'+str(i),group_id='g',action='REMOVE_TEXT',kind='STORE_WATERMARK',owner='THIRD_PARTY_STORE',content_type='TEXT',bbox=m['bbox']) for i,m in enumerate(old['watermarks'])]
                         value=dict(watermarks=marks,preserve_regions=[],reason='Added store text')
+                        if special_plan:
+                            value = special_plan
                         if planning_bad:value['watermarks'][0]['owner']='PRODUCT'
                     elif task=='vision_quality':
                         checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts']}
@@ -33,13 +40,26 @@ class StagedVisionTests(unittest.TestCase):
                     else:return transport(model,item,context)
                     return dict(choices=[dict(finish_reason='stop',message=dict(content=json.dumps(value)))],usage=dict(prompt_tokens=2,completion_tokens=3,total_tokens=5))
                 kw['transport']=staged
-            constructor(client,*args,**kw);client.vision_protocol='staged-v1'
+            constructor(client,*args,**kw)
         def backend(pixels,mask):pixels[mask>0]=0;return pixels
         box=old['watermarks'][0]['glyph_template_bbox'];w,h=Image.open(source).size
         region=dict(id='T1',polygon=[[box[0]*w,box[1]*h],[box[2]*w,box[1]*h],[box[2]*w,box[3]*h],[box[0]*w,box[3]*h]],observations=[dict(text='GCC',score=.3)])
         with patch.object(JudgeClient,'__init__',init),patch('mye_c_automation.image_repairs_v2.lama_torchscript',return_value=backend),patch('mye_c_automation.watermark_processing.ocr_fallback.extract_regions',return_value=dict(regions=[region],passes=[])):
             result=V2WorkflowTests().scenario(root,['KEEP' if all_keep else 'REMOVE_TEXT','KEEP'],asset_images={0:source},image_options={'lama_model_path':str(model),'watermark_processing':{'ocr_fallback':ocr}})
         return result,events
+
+    def test_translucent_candidate_passes_the_same_publication_gate(self):
+        for bad in (False,True):
+            with self.subTest(quality_rejected=bad), tempfile.TemporaryDirectory() as directory:
+                result, calls = self.scenario(Path(directory),translucent=True,quality_bad=bad,ocr=True)
+                from mye_c_automation.watermark_processing.translucent import ALGORITHM
+                evidence = json.loads((result['root']/'v2_quality.json').read_text())['items']
+                self.assertEqual([item['repair']['algorithm'] for item in evidence],[ALGORITHM])
+                self.assertEqual(calls.count('vision_quality'),1)
+                self.assertNotIn('ocr_watermark_selection',calls)
+                self.assertEqual(result['writer'].uploads,0 if bad else 1)
+                if not bad:
+                    self.assertTrue(result['result']['content_validation']['ok'])
 
     def test_native_keep_has_only_initial_requests(self):
         with tempfile.TemporaryDirectory() as d:
@@ -86,7 +106,7 @@ class StagedVisionTests(unittest.TestCase):
             file=next((result['root']/'v2_candidates').glob('*/planning/response.json'));file.write_text('{}')
             with self.assertRaisesRegex(ValueError,'STAGED_PLAN'):verify(result['root'],row,result['original'])
 
-    def test_explicit_legacy_config_and_configured_default(self):
+    def test_configured_client_rejects_old_protocol(self):
         from mye_c_automation.ai_judge.client import JudgeClient
         from mye_c_automation.model_config import load_config
         from mye_c_automation.budget_manager import BudgetManager
@@ -96,8 +116,9 @@ class StagedVisionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             budget=BudgetManager({'ai_requests':2,'full_resolution_images':2})
             try:
-                self.assertEqual(JudgeClient(budget,Path(d)/'new',config=config).vision_protocol,'staged-v1')
-                self.assertEqual(JudgeClient(budget,Path(d)/'old',config=dict(config,vision_protocol='legacy-v2')).vision_protocol,'legacy-v2')
+                JudgeClient(budget,Path(d)/'new',config=config)
+                with self.assertRaisesRegex(ValueError, 'INVALID_MODEL_CONFIG:vision_protocol'):
+                    JudgeClient(budget,Path(d)/'old',config=dict(config,vision_protocol='legacy-v2'))
             finally:budget.close()
 
     def test_initial_six_fields_and_no_legacy_score_padding(self):
