@@ -158,7 +158,8 @@ class OcrFallbackTests(unittest.TestCase):
     def test_ocr_failure_tries_remaining_local_candidates_without_uploading(self):
         with tempfile.TemporaryDirectory() as d:
             result,inputs,reviews,selections=self.scenario(Path(d),second_bad=True)
-            self.assertEqual((len(inputs),len(reviews),len(selections)),(2,4,1));self.assertEqual(result['writer'].uploads,0)
+            self.assertEqual((len(inputs),len(reviews),len(selections)),(2,2,1))
+            self.assert_opencv_duplicates_not_reviewed(result)
 
     def test_primary_success_never_runs_ocr(self):
         with tempfile.TemporaryDirectory() as d:
@@ -168,7 +169,18 @@ class OcrFallbackTests(unittest.TestCase):
     def test_explicit_opt_out_keeps_identity_rejection(self):
         with tempfile.TemporaryDirectory() as d:
             result,inputs,reviews,selections=self.scenario(Path(d),disable=True)
-            self.assertEqual((len(inputs),len(reviews),len(selections)),(1,3,0));self.assertEqual(result['writer'].uploads,0)
+            self.assertEqual((len(inputs),len(reviews),len(selections)),(1,1,0))
+            self.assert_opencv_duplicates_not_reviewed(result)
+
+    def assert_opencv_duplicates_not_reviewed(self,result):
+        records=json.loads((result['root']/'v2_quality.json').read_text())['items']
+        fallback=[row for row in records if row['route'] in {'OPENCV_TELEA','OPENCV_NS'}]
+        self.assertEqual([row['route'] for row in fallback],['OPENCV_TELEA','OPENCV_NS'])
+        for row in fallback:
+            self.assertEqual(row['reason'],'DUPLICATE_CANDIDATE_PIXELS')
+            self.assertEqual(row['duplicate_of'],'local')
+            self.assertEqual(row['candidate_pixel_sha256'],records[0]['candidate_pixel_sha256'])
+        self.assertEqual(result['writer'].uploads,0)
 
     def test_rights_failure_never_calls_ocr_or_backend(self):
         with tempfile.TemporaryDirectory() as d:
