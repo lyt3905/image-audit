@@ -118,8 +118,9 @@ class VisualQualityInspector:
             translated=product.get('titleTranslationZh')
             ok=ok and product.get('titleEn')==proposed and isinstance(translated,str) and bool(translated.strip())
         item_id='TITLE_RULES_'+hashlib.sha256(json.dumps(generated,sort_keys=True).encode()).hexdigest()[:16]
-        record={'ok':ok,'review_status':'NOT_REVIEWED','method':'SOP_RULES_AND_TRANSLATION_PRESENCE',
-                'scope':'title_structure_and_single_translation_no_model_review','evidence_ids':[item_id]}
+        method = 'SOP_RULES_AND_TRANSLATION_PRESENCE' if generated.get('verify_translation') else 'SOP_TITLE_FORMAT'
+        record={'ok':ok,'review_status':'NOT_REVIEWED','method':method,
+                'scope':'title_structure_no_model_review','evidence_ids':[item_id]}
         atomic_json(self.evidence/(item_id+'.json'),record)
         return record
 

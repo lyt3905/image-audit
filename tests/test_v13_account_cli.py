@@ -48,6 +48,7 @@ class AccountCliTests(unittest.TestCase):
     product['images']['sku']=['https://fake/copy']
     product['skus']=[{'skuId':1,'skuName':'without box','skuImageUrl':'https://fake/copy','price':10}]
   if case in {'title','title_translate_error'} or case.startswith(('backend_drift_','backend_header')):product['titleEn']='Old title'
+  if case in {'title','title_translate_error','title_small_scale'}:product['titleTranslationZh']='旧中文标题'
   if case=='title_small_scale':product.update(title='NA-H74 小比例 威震天 变形玩具',titleEn='Old title')
   if case.startswith('backend_header'):
    product['descriptionJson']=json.dumps([{'type':'text','texts':[{'class':'title','content':product['titleEn']}]},
@@ -99,7 +100,8 @@ class AccountCliTests(unittest.TestCase):
     if path=='/api/admin/products/1/translate-title':
      self.translations+=1
      if case=='title_translate_error':raise TimeoutError('FAKE_TRANSLATION_TIMEOUT')
-     product['titleTranslationZh']='热销 NA-H74 威震天';return {'ok':True}
+     product['titleTranslationZh']='热销 NA-H74 威震天'
+     return {'success':True,'data':{'titleTranslationZh':product['titleTranslationZh']}}
     raise AssertionError('unexpected API call')
    def product(self,pid):return deepcopy(product)
    def download(self,url,path):

@@ -172,9 +172,8 @@ def resume_verification(manager,job_id,reader,quality_gate=None,independent_read
             compiled=json.loads((root/'compiled_plan.json').read_text(encoding='utf-8'))
             partial=bool(compiled.get('deferred_count')) or compiled.get('whole_product_verified') is False
             status=('PARTIALLY_AUTO_FIXED' if partial else 'AUTO_VERIFIED') if checked['ok'] else 'CONTENT_REVIEW_REQUIRED'
-            if (root/'translation_pending.json').exists():
-                retried=json.loads((root/'translation_retry.json').read_text(encoding='utf-8')) if (root/'translation_retry.json').exists() else {}
-                if checked['ok'] and retried.get('translation_status')!='TRANSLATED':status='TRANSLATION_PENDING'
+            if checked['ok'] and observed.get('translation_status') == 'TRANSLATION_PENDING':
+                status = 'TRANSLATION_PENDING'
             result=dict(observed,status=status,content_validation=checked)
             result.update(run_id=uuid.uuid4().hex,total_elapsed_ms=round((time.perf_counter()-started)*1000,3))
             manager.finish_automatic(job_id,status);report(root,job,status,result,writer=reader,inspector=quality_gate.inspector)

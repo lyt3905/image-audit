@@ -22,6 +22,55 @@ class TitleGenerationTests(unittest.TestCase):
         budget=BudgetManager(job['budget'],directory/'budget.sqlite');budget.configure_model_budget(job['model_budget'],job['job_id'])
         judge=JudgeClient(budget,directory/'judge_cache',transport=transport,retries=0)
         return directory,job,policy,budget,judge
+
+    def test_incomplete_product_identity_is_deferred(self):
+        for candidate in (
+            'Hot Sale Action Figures Collection Gifts',
+            'Hot Sale Transformation NewAge Megatank Upgrade Kit Action Figures Collection Gifts',
+            TITLE,
+            'Hot Sale Transformation NewAge NA-H74 Upgrade Kit Action Figures Collection Gifts',
+        ):
+            with self.subTest(candidate=candidate), tempfile.TemporaryDirectory() as root:
+                transport = Mock(return_value=reply(candidate))
+                directory, job, policy, budget, judge = self.setup_job(root, transport, retries=0)
+                product = self.product() | {'title': 'NewAge NA-H74 威震天 配件包'}
+                (directory / 'audit_product.json').write_text(json.dumps(product), encoding='utf-8')
+                try:
+                    self.assertEqual(titles.prepare_title(directory, job, policy, judge)[0]['action'], 'WEB_DEFER')
+                finally:
+                    budget.close()
+
+    def test_canonical_hyphenated_model_satisfies_compact_source_model(self):
+        source = self.product() | {'title': '魔方 MS01 擎天柱 变形玩具', 'identityJson': {}}
+        expected = 'Hot Sale Transformation MS-TOYS MS-01 OP Commander Action Figures Collection Gifts'
+        for candidate, outcome in ((expected, 'TITLE_REWRITE'), (expected.replace('MS-01', 'MS-01B'), 'WEB_DEFER')):
+            with self.subTest(candidate=candidate), tempfile.TemporaryDirectory() as root:
+                transport = Mock(return_value=reply(candidate))
+                directory, job, policy, budget, judge = self.setup_job(root, transport, retries=0)
+                (directory / 'audit_product.json').write_text(json.dumps(source), encoding='utf-8')
+                try:
+                    self.assertEqual(titles.prepare_title(directory, job, policy, judge)[0]['action'], outcome)
+                finally:
+                    budget.close()
+
+    def test_title_retry_explains_length_and_required_content(self):
+        suffix = ' ' + titles.SUFFIX
+        base = 'Hot Sale Transformation NewAge NA-H74 NAH74 Megatank '
+        too_long = base + 'X' * (121 - len(base) - len(suffix)) + suffix
+        with tempfile.TemporaryDirectory() as root:
+            transport = Mock(side_effect=[reply(too_long), reply()])
+            directory, job, policy, budget, judge = self.setup_job(root, transport)
+            try:
+                row = titles.prepare_title(directory, job, policy, judge)[0]
+                self.assertEqual(titles.verify_title(directory, row, self.product())['titleEn'], TITLE)
+                first, second = [entry.args[1]['messages'] for entry in transport.call_args_list]
+                self.assertEqual(second[:2], first)
+                feedback = second[-1]['content']
+                for term in ('121', '120', 'NA-H74', 'Megatank'):
+                    self.assertIn(term, feedback)
+            finally:
+                budget.close()
+
     def test_reference_payload_is_text_only_and_excludes_body_prices_images(self):
         p=self.product();before=copy.deepcopy(p);messages=titles.make_messages(p,7)
         data=json.loads(messages[1]['content']);self.assertEqual(data['shop_prefix'],'Hot Sale')
@@ -60,13 +109,41 @@ class TitleGenerationTests(unittest.TestCase):
                 self.assertEqual(b.snapshot()['used'].get('full_resolution_images',0),0)
                 titles.verify_title(d,rows[0],self.product())
             finally:b.close()
-    def test_invalid_or_timeout_retries_until_first_success(self):
+    def test_title_attempts_are_limited_to_one_retry_even_on_resume(self):
+        for configured in (None, 0, 1, 5):
+            with self.subTest(configured=configured), tempfile.TemporaryDirectory() as root:
+                transport = Mock(side_effect=[TimeoutError(), reply(finish='length'), reply(), reply()])
+                directory, job, policy, budget, judge = self.setup_job(root, transport)
+                options = {'retry_delay': 0}
+                if configured is not None:
+                    options['retries'] = configured
+                policy = AutomationPolicy(dict(policy.config, title_rewrite=options))
+                expected_attempts = 1 if configured == 0 else 2
+                try:
+                    row = titles.prepare_title(directory, job, policy, judge)[0]
+                    self.assertEqual(row['action'], 'WEB_DEFER')
+                    self.assertEqual(transport.call_count, expected_attempts)
+                    record_path = directory / 'title_generation.json'
+                    before = record_path.read_bytes()
+                    self.assertEqual(titles.prepare_title(directory, job, policy, judge)[0], row)
+                    self.assertEqual(transport.call_count, expected_attempts)
+                    self.assertEqual(record_path.read_bytes(), before)
+                    self.assertEqual(len(json.loads(before)['calls']), expected_attempts)
+                finally:
+                    budget.close()
+
+    def test_interrupted_title_request_consumes_its_attempt(self):
         with tempfile.TemporaryDirectory() as root:
-            transport=Mock(side_effect=[TimeoutError(),reply(finish='length'),reply(),reply()]);d,j,p,b,judge=self.setup_job(root,transport)
+            transport = Mock(side_effect=[KeyboardInterrupt(), TimeoutError(), reply()])
+            directory, job, policy, budget, judge = self.setup_job(root, transport)
             try:
-                rows=titles.prepare_title(d,j,p,judge=judge);self.assertEqual(rows[0]['action'],'TITLE_REWRITE');self.assertEqual(transport.call_count,3)
-                record=json.loads((d/'title_generation.json').read_text());self.assertEqual(len(record['calls']),3);self.assertEqual(record['calls'][1]['raw_response']['choices'][0]['finish_reason'],'length')
-            finally:b.close()
+                with self.assertRaises(KeyboardInterrupt):
+                    titles.prepare_title(directory, job, policy, judge)
+                result = titles.prepare_title(directory, job, policy, judge)[0]
+                self.assertEqual(result['action'], 'WEB_DEFER')
+                self.assertEqual(transport.call_count, 2)
+            finally:
+                budget.close()
     def test_valid_warnings_are_recorded_and_failures_defer_title(self):
         for response in [reply(warnings=['角色需确认']),TimeoutError(),urllib.error.HTTPError('https://fake',401,'no',{},None)]:
             with self.subTest(kind=type(response).__name__),tempfile.TemporaryDirectory() as root:
@@ -76,6 +153,9 @@ class TitleGenerationTests(unittest.TestCase):
                     row=titles.prepare_title(d,j,p,judge=judge)[0];self.assertEqual(row['action'],'WEB_DEFER' if isinstance(response,Exception) else 'TITLE_REWRITE');self.assertEqual(row['target'],{'field':'titleEn'})
                     if not isinstance(response,Exception):self.assertEqual(titles.verify_title(d,row,self.product())['warnings'],['角色需确认'])
                     if not isinstance(response,TimeoutError):self.assertEqual(transport.call_count,1)
+                    if isinstance(response, urllib.error.HTTPError):
+                        self.assertEqual(titles.prepare_title(d,j,p,judge=judge)[0], row)
+                        transport.assert_called_once()
                 finally:b.close()
     def test_permission_disabled_never_calls_model(self):
         with tempfile.TemporaryDirectory() as root:

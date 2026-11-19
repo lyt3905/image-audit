@@ -55,6 +55,24 @@ class TitleWorkflowTests(unittest.TestCase):
             with redirect_stdout(output):code=main(['fake','--scenario','twin','--with-title','--data-root',tmp])
             self.assertEqual(code,0,output.getvalue());result=json.loads(output.getvalue());self.assertEqual(result['status'],'AUTO_VERIFIED');self.assertTrue(result['title_enabled']);self.assertTrue(result['title']['applied'])
 
+    def test_format_only_title_is_not_saved_alongside_image_repairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow, fixture = self.fixture(root)
+            original_model = fixture['model']
+
+            def model(request, timeout):
+                if json.loads(request.data)['messages'][0]['role'] == 'system':
+                    return io.BytesIO(json.dumps(reply('Hot Sale Action Figures Collection Gifts')).encode())
+                return original_model(request, timeout)
+
+            fixture['model'] = model
+            _, result, text = workflow.invoke(root, fixture)
+            self.assertEqual(result['status'], 'PARTIALLY_AUTO_FIXED', text)
+            self.assertEqual(result['title']['status'], 'FAILED')
+            self.assertEqual(fixture['writer'].state['titleEn'], 'old title')
+            self.assertEqual(fixture['counters']['saves'], 1)
+
     def test_title_failure_does_not_block_independent_image_repairs(self):
         import urllib.error
         with tempfile.TemporaryDirectory() as tmp:

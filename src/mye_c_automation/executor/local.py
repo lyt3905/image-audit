@@ -1,7 +1,9 @@
 """Confirmed local execution with a durable no-retry journal."""
 import json
 from pathlib import Path
-from mye_c_automation.executor.service import ExecutorService
+from mye_c_automation.executor.service import (
+    ExecutorService, translation_binding, translation_readback_matches, verified_translation,
+)
 from mye_c_automation.job_manager import atomic_json
 from mye_c_automation.plan_v2 import plan_hash, planned_upload_count
 
@@ -13,6 +15,17 @@ class LocalExecutor:
         self.automation_policy=automation_policy
         self.budget=budget
         self.before_remote_write=before_remote_write
+
+    def _translation_attempt(self, plan):
+        path = self.root / 'translation_attempt.json'
+        if not path.exists():
+            return None
+        attempt = json.loads(path.read_text(encoding='utf-8'))
+        if any(attempt.get(key) != value for key, value in translation_binding(plan).items()):
+            raise ValueError('TRANSLATION_ATTEMPT_BINDING_MISMATCH')
+        if 'baseline_zh' not in attempt:
+            raise ValueError('TRANSLATION_BASELINE_MISSING')
+        return attempt
 
     def recover_readback(self,plan):
         """Observe an uncertain save. This method has no upload/save/translate path."""
@@ -31,10 +44,19 @@ class LocalExecutor:
         source=json.loads(source_path.read_text(encoding='utf-8')) if source_path.exists() else None
         if source is not None and canonical_state_hash(source)!=plan['precondition']['state_sha256']:
             raise ValueError('RECOVERY_SOURCE_BINDING_MISMATCH')
-        if expected is not None and (plan.get('post_actions') or {}).get('translate_title'):
-            expected['titleTranslationZh']=current.get('titleTranslationZh')
-        outcome='MATCHED' if expected is not None and saved_state_matches(expected,current,source=source) else 'NOT_OBSERVED' if canonical_state_hash(current)==plan['precondition']['state_sha256'] else 'DRIFT'
+        translation_required = (expected is not None and (plan.get('post_actions') or {}).get('translate_title')
+                                and 'titleEn' in plan['desired']
+                                and (source is None or source.get('titleEn') != expected.get('titleEn')))
+        if translation_required:
+            matches = translation_readback_matches(expected, current, source=source)
+        else:
+            matches = expected is not None and saved_state_matches(expected, current, source=source)
+        outcome='MATCHED' if matches else 'NOT_OBSERVED' if canonical_state_hash(current)==plan['precondition']['state_sha256'] else 'DRIFT'
         result={'write_outcome':outcome,'read_only':True,'retry_save_allowed':False,'status':'CONTENT_REVIEW_REQUIRED' if outcome=='MATCHED' else 'APPLY_UNKNOWN','site_save_calls':0,'upload_calls':0,'translate_calls':0,'status_calls':0,'changes':diff_state(expected,current) if expected is not None else None}
+        if translation_required and outcome == 'MATCHED':
+            attempt = self._translation_attempt(plan)
+            result['translation_status'] = ('TRANSLATED' if attempt and verified_translation(attempt, current)
+                                            else 'TRANSLATION_PENDING')
         atomic_json(self.root/'recovery_readback.json',result)
         atomic_json(self.root/'recovery_after.json',current)
         return result
@@ -68,42 +90,58 @@ class LocalExecutor:
 
     def retry_translation(self,plan,policy):
         """One durable translation retry; never calls upload or save."""
-        from copy import deepcopy
         from mye_c_automation.plan_v2 import validate_plan
-        from mye_c_automation.product_state import canonical_state_hash, saved_state_matches
+        from mye_c_automation.product_state import canonical_state_hash
         from mye_c_automation.account_coordination import account_lock, account_key
         from mye_c_automation.budget_manager import BudgetManager
         plan=validate_plan(plan)
         if plan['schema']!='token-opt-plan/v3' or plan['automation']['policy_sha256']!=policy.sha256 or not (plan['post_actions'] or {}).get('translate_title'):
             raise ValueError('TRANSLATION_RETRY_NOT_AUTHORIZED')
         policy.authorize(plan['pid'],plan['shop'],plan['automation']['actions'])
-        pending=json.loads((self.root/'translation_pending.json').read_text(encoding='utf-8'))
-        journal=json.loads((self.root/'local_execution.json').read_text(encoding='utf-8'))
-        if journal.get('plan_sha256')!=plan_hash(plan) or pending.get('pid')!=plan['pid'] or pending.get('titleEn')!=plan['desired'].get('titleEn'):
-            raise ValueError('TRANSLATION_RETRY_BINDING_MISMATCH')
         with account_lock(account_key(self.writer,self.root.parent)):
+            binding = translation_binding(plan)
+            pending_path = self.root / 'translation_pending.json'
+            if pending_path.exists():
+                pending = json.loads(pending_path.read_text(encoding='utf-8'))
+                if any(pending.get(key) != binding[key] for key in ('pid', 'titleEn')) or any(
+                    key in pending and pending[key] != value for key, value in binding.items()
+                ):
+                    raise ValueError('TRANSLATION_RETRY_BINDING_MISMATCH')
+            attempt = self._translation_attempt(plan)
+            if not pending_path.exists() and not attempt:
+                raise ValueError('TRANSLATION_RETRY_NOT_AUTHORIZED')
+            journal = json.loads((self.root / 'local_execution.json').read_text(encoding='utf-8'))
+            if any(journal.get(key) != binding[key] for key in ('plan_sha256', 'pid', 'shop')):
+                raise ValueError('TRANSLATION_RETRY_BINDING_MISMATCH')
             current=self.writer.product(plan['pid']);ExecutorService(None,self.writer,self.root)._identity(current,plan)
             expected=json.loads((self.root/'expected_after.json').read_text(encoding='utf-8'))
             source_path=self.root/'before.json'
             source=json.loads(source_path.read_text(encoding='utf-8')) if source_path.exists() else None
-            expected['titleTranslationZh']=current.get('titleTranslationZh')
-            if not saved_state_matches(expected,current,source=source):raise ValueError('STATE_DRIFT_BEFORE_TRANSLATION')
-            retry=self.root/'translation_retry.json'
+            if (source is not None and canonical_state_hash(source) != plan['precondition']['state_sha256']
+                    or expected.get('titleEn') != binding['titleEn']
+                    or not translation_readback_matches(expected, current, source=source)):
+                raise ValueError('STATE_DRIFT_BEFORE_TRANSLATION')
+            retry = self.root / 'translation_retry.json'
+            if retry.exists():
+                raise FileExistsError(retry)
+            result = {'translation_status': 'TRANSLATION_PENDING', 'site_save_calls': 0,
+                      'upload_calls': 0, 'translate_calls': 0, 'status_calls': 0}
+            if attempt and verified_translation(attempt, current):
+                result['translation_status'] = 'TRANSLATED'
+                return result
+            baseline = attempt['baseline_zh'] if attempt else expected.get('titleTranslationZh')
+            if current.get('titleTranslationZh') != baseline:
+                raise ValueError('STATE_DRIFT_BEFORE_TRANSLATION')
             with retry.open('x',encoding='utf-8') as stream:
                 json.dump({'plan_sha256':plan_hash(plan),'state':'TRANSLATION_PENDING'},stream)
                 stream.flush()
                 import os
                 os.fsync(stream.fileno())
             budget=BudgetManager({'site_save':1,'translate_title':2,'uploads':policy.config['max_uploads_per_job']},self.root/'auto_write_budget.sqlite')
-            result={'translation_status':'TRANSLATION_PENDING','site_save_calls':0,'upload_calls':0,'translate_calls':0,'status_calls':0}
             try:
-                budget.reserve('translate_title');policy.verify_current()
-                result['translate_calls']=1
-                self.writer.translate(plan['pid'],plan['desired']['titleEn'])
-                after=self.writer.product(plan['pid']);ExecutorService(None,self.writer,self.root)._identity(after,plan)
-                expected['titleTranslationZh']=after.get('titleTranslationZh')
-                if not after.get('titleTranslationZh') or not saved_state_matches(expected,after,source=source):raise ValueError('TRANSLATION_READBACK_FAILED')
-                result['translation_status']='TRANSLATED'
+                policy.verify_current()
+                budget.reserve('translate_title')
+                ExecutorService(None, self.writer, self.root)._translate_title(plan, expected, baseline, source, result)
             except Exception as exc:result['error']=type(exc).__name__+': '+str(exc)
             finally:budget.close()
             atomic_json(retry,result)

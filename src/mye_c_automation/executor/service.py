@@ -6,8 +6,29 @@ import tempfile
 import json
 import time
 from mye_c_automation.final_state import simulate_final_snapshot, validate_final_snapshot, pre_apply_validate
-from mye_c_automation.plan_v2 import validate_plan, planned_upload_count
+from mye_c_automation.plan_v2 import validate_plan, planned_upload_count, plan_hash
 from mye_c_automation.product_state import canonical_state_hash, saved_state_matches
+
+def translation_binding(plan):
+    return {'plan_sha256': plan_hash(plan), 'pid': plan['pid'], 'shop': plan['shop'],
+            'titleEn': plan['desired'].get('titleEn')}
+
+
+def verified_translation(attempt, observed):
+    text = observed.get('titleTranslationZh')
+    if not isinstance(text, str) or not text.strip() or attempt.get('rejected'):
+        return False
+    for field in ('verified_zh', 'reported_zh'):
+        if field in attempt:
+            return text == attempt[field]
+    baseline = attempt['baseline_zh']
+    return text.strip() != (baseline.strip() if isinstance(baseline, str) else baseline)
+
+
+def translation_readback_matches(expected, observed, *, source=None):
+    translated = dict(expected, titleTranslationZh=observed.get('titleTranslationZh'))
+    return saved_state_matches(translated, observed, source=source)
+
 
 class ExecutorService:
     def __init__(self, authorization, writer, evidence_root, budget=None, automation_policy=None, before_remote_write=None):
@@ -16,6 +37,37 @@ class ExecutorService:
         self.automation_policy=automation_policy
         self.before_remote_write=before_remote_write
         self.root = Path(evidence_root).resolve()
+
+    def _translate_title(self, plan, expected, baseline, source, result):
+        from mye_c_automation.job_manager import atomic_json
+
+        attempt = dict(translation_binding(plan), baseline_zh=baseline)
+        attempt_path = self.root / 'translation_attempt.json'
+        atomic_json(attempt_path, attempt)
+        result['translate_calls'] = 1
+        response = self.writer.translate(plan['pid'], attempt['titleEn'])
+        if isinstance(response, dict):
+            rejected = response.get('ok') is False or response.get('success') is False
+            if response.get('success') is True and not rejected:
+                data = response.get('data')
+                text = data.get('titleTranslationZh') if isinstance(data, dict) else None
+                if isinstance(text, str) and text.strip():
+                    attempt['reported_zh'] = text
+                else:
+                    rejected = True
+            if rejected:
+                attempt['rejected'] = True
+            if rejected or 'reported_zh' in attempt:
+                atomic_json(attempt_path, attempt)
+            if rejected:
+                raise ValueError('TRANSLATION_RESPONSE_REJECTED_OR_INVALID')
+        translated = self.writer.product(plan['pid'])
+        self._identity(translated, plan)
+        if (not verified_translation(attempt, translated)
+                or not translation_readback_matches(expected, translated, source=source)):
+            raise ValueError('TRANSLATION_READBACK_FAILED')
+        atomic_json(attempt_path, dict(attempt, verified_zh=translated['titleTranslationZh']))
+        result['translation_status'] = 'TRANSLATED'
 
     def execute(self, plan, ticket=None, dry_run=True):
         started=time.perf_counter()
@@ -173,22 +225,21 @@ class ExecutorService:
         after = self.writer.product(plan['pid'])
         if not saved_state_matches(desired,after,source=before):
             raise ValueError('post-write verification failed')
-        translation_status='NOT_REQUIRED';translate_calls=0
-        if post.get('translate_title') and before.get('titleEn')!=desired.get('titleEn'):
+        result = {'dry_run': False, 'site_save_calls': 1, 'upload_calls': upload_calls,
+                  'verification_ok': True, 'translate_calls': 0, 'translation_status': 'NOT_REQUIRED', 'status_calls': 0}
+        if post.get('translate_title') and before.get('titleEn') != desired.get('titleEn'):
+            self._identity(after, plan)
             try:
-                if self.budget is not None: self.budget.reserve('translate_title')
-                translate_calls=1
-                self.writer.translate(plan['pid'],desired.get('titleEn',''))
-                translated = self.writer.product(plan['pid'])
-                expected = deepcopy(desired)
-                expected['titleTranslationZh'] = translated.get('titleTranslationZh')
-                if not translated.get('titleTranslationZh') or not saved_state_matches(expected,translated,source=before):
-                    raise ValueError('translation verification failed')
-                translation_status='TRANSLATED'
+                if self.automation_policy:
+                    self.automation_policy.verify_current()
+                if self.budget is not None:
+                    self.budget.reserve('translate_title')
+                self._translate_title(plan, desired, after.get('titleTranslationZh'), before, result)
             except Exception as exc:
-                translation_status='TRANSLATION_PENDING'
-                atomic_json(self.root/'translation_pending.json',{'pid':plan['pid'],'titleEn':desired.get('titleEn'),'error':type(exc).__name__,'retry_save_allowed':False})
-        return {'dry_run':False,'site_save_calls':1,'upload_calls':upload_calls,'verification_ok':True,'translate_calls':translate_calls,'translation_status':translation_status,'status_calls':0}
+                result['translation_status'] = 'TRANSLATION_PENDING'
+                atomic_json(self.root / 'translation_pending.json',
+                            dict(translation_binding(plan), error=type(exc).__name__, retry_save_allowed=False))
+        return result
 
 
     def _identity(self, product, plan):

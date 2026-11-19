@@ -56,6 +56,42 @@ class SingleTranslationTests(unittest.TestCase):
             self.assertNotIn('bidirectional_consistency',title['checks'])
             self.assertNotIn('title_semantics',{r['task_type'] for r in json.loads((path/'ai_queue.json').read_text(encoding='utf-8'))['items']})
 
+    def test_read_only_resume_confirms_translation_committed_before_timeout(self):
+        from mye_c_automation.candidate_quality import CandidateQualityGate
+        from mye_c_automation.execution_ledger import ExecutionLedger
+        from mye_c_automation.executor.site_write_client import SiteWriteClient
+        from mye_c_automation.job_manager import JobManager
+        from mye_c_automation.workflow_runner import resume_verification
+        from unittest.mock import patch
+
+        def lose_translation_response(transport, directory):
+            original_call = transport.call
+
+            def call(path, *args, **kwargs):
+                result = original_call(path, *args, **kwargs)
+                if path.endswith('/translate-title'):
+                    raise TimeoutError('response lost after the Chinese title was saved')
+                return result
+
+            transport.call = call
+
+        with tempfile.TemporaryDirectory() as temp:
+            writer, path, _, error = cli.AccountCliTests().execute(temp, case='title', after_preview=lose_translation_response)
+            self.assertIsNone(error, repr(error))
+            self.assertEqual(json.loads((path / 'state.json').read_text())['state'], 'TRANSLATION_PENDING')
+            root = Path(temp)
+            manager = JobManager(root / 'jobs')
+            inspector = VisualQualityInspector(path, manager.load(path.name))
+            try:
+                with patch('mye_c_automation.execution_ledger.ExecutionLedger',
+                           side_effect=lambda: ExecutionLedger(root / 'ledger.sqlite')):
+                    result = resume_verification(manager, path.name, SiteWriteClient(writer), CandidateQualityGate(inspector))
+            finally:
+                inspector.close()
+            self.assertEqual(result['status'], 'AUTO_VERIFIED')
+            self.assertEqual(result['translation_status'], 'TRANSLATED')
+            self.assertEqual((writer.saves, writer.uploads, writer.translations), (1, 0, 1))
+
     def test_translation_error_hangs_without_automatic_retranslation_or_resave(self):
         with tempfile.TemporaryDirectory() as temp:
             judge=Mock();judge.classify.side_effect=AssertionError('no title review')
