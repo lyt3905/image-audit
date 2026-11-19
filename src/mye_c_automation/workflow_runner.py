@@ -332,7 +332,7 @@ def run_automatic(manager,job,policy,*,writer=None,auditor=None,judge=None,quali
                     result.update(site_save_calls=0,upload_calls=0,translate_calls=0,status_calls=0,verification_ok=True,content_validation=content)
                 manager.finish_automatic(job['job_id'],status)
                 emit(status,result)
-                return dict(result,status=result.get('status',status))
+                return dict(result,status=status)
             manager.automatic_plan_ready(job['job_id'],compiled)
             if job['mode']=='audit':
                 emit(status,result)

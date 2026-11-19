@@ -96,7 +96,8 @@ class ProcessWorkflowTests(unittest.TestCase):
         result.update(actions=actions,transforms=transforms)
         return result
 
-    def invoke(self, root, f, *extra, url='https://fake/products/1'):
+    def invoke(self, root, f, *extra, url='https://fake/products/1', scheduled=False,
+               scheduled_resume=None, on_job_created=None):
         from mye_c_automation.cli import main
         from mye_c_automation.execution_ledger import ExecutionLedger
         output=io.StringIO()
@@ -112,8 +113,139 @@ class ProcessWorkflowTests(unittest.TestCase):
              patch('mye_c_automation.execution_ledger.ExecutionLedger', side_effect=lambda:ExecutionLedger(root/'executions.sqlite')), \
              contextlib.redirect_stdout(output):
             os.environ.pop('VLM_API_KEY', None)
-            code=main(['process',url,'--config-dir',str(f['cfg']),'--data-root',str(root/'runtime'),*extra])
+            if scheduled:
+                from mye_c_automation.one_command import process_product
+                result=process_product(url,config_dir=f['cfg'],data_dir=root/'runtime',shop=7,
+                                       scheduled_account='f'*64,resume=scheduled_resume,
+                                       on_job_created=on_job_created)
+                print(json.dumps(result))
+                code=0
+            else:
+                code=main(['process',url,'--config-dir',str(f['cfg']),'--data-root',str(root/'runtime'),*extra])
         return code,json.loads(output.getvalue()),output.getvalue()
+
+    def test_scheduled_partial_preserves_unreviewed_images_and_only_saves_verified_repair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,partial=True,preflight=True)
+            state=f['writer'].state
+            state['status']='PENDING'
+            state['titleEn']='Existing title'
+            f['writer'].advance_to_image_generation=lambda *_:self.fail('partial result advanced')
+            policy_path=f['cfg']/'automation.local.json'
+            policy=json.loads(policy_path.read_text())
+            policy['allow_actions']['TITLE_REWRITE']=True
+            policy_path.write_text(json.dumps(policy))
+            before=copy.deepcopy(state)
+            _,result,text=self.invoke(root,f,scheduled=True)
+            self.assertEqual(result['status'],'PARTIALLY_AUTO_FIXED',text)
+            self.assertEqual(state['status'],'PENDING')
+            self.assertEqual(state['titleEn'],before['titleEn'])
+            self.assertEqual(state['images']['main'],['https://fake/upload/1',*before['images']['main'][1:]])
+            self.assertEqual(state['images']['detail'],['https://fake/upload/1',*before['images']['detail'][1:]])
+            self.assertEqual(state['skus'],before['skus'])
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
+            self.assertEqual(f['events'][0],('model',0))
+            self.assertTrue(result['independent_verification']['ok'])
+
+    def test_scheduled_verified_product_advances(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,preflight=True)
+            state=f['writer'].state
+            state['status']='PENDING'
+            f['writer'].advance_to_image_generation=lambda pid,status:state.update(status=status)
+            _,result,text=self.invoke(root,f,scheduled=True)
+            self.assertEqual(result['status'],'AUTO_VERIFIED',text)
+            self.assertTrue(result['whole_product_clean'],text)
+            self.assertEqual(result['product_status_transition']['status'],'VERIFIED')
+            self.assertEqual(state['status'],'EDITING')
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
+
+    def test_scheduled_interruption_before_side_effect_restarts_safely(self):
+        from mye_c_automation.execution_ledger import ExecutionLedger
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root)
+            f['writer'].state['status']='PENDING'
+            f['writer'].advance_to_image_generation=lambda pid,status:f['writer'].state.update(status=status)
+            jobs=[]
+            with patch.object(ExecutionLedger,'begin_side_effect',side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.invoke(root,f,scheduled=True,on_job_created=jobs.append)
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(0,0))
+            self.assertEqual(len(jobs),1)
+            _,result,text=self.invoke(root,f,scheduled=True,scheduled_resume=jobs[0],on_job_created=jobs.append)
+            self.assertEqual(result['status'],'AUTO_VERIFIED',text)
+            self.assertEqual(len(jobs),2)
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
+
+    def test_scheduled_save_response_loss_only_recovers_original_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,partial=True)
+            writer=f['writer'];writer.state['status']='PENDING'
+            save=writer.save
+
+            def response_lost(*args, **kwargs):
+                save(*args, **kwargs)
+                raise TimeoutError('response lost')
+
+            writer.save=response_lost
+            _,first,text=self.invoke(root,f,scheduled=True)
+            self.assertEqual(first['status'],'APPLY_UNKNOWN',text)
+            _,second,text=self.invoke(root,f,scheduled=True,scheduled_resume=first['job_id'])
+            self.assertEqual(second['status'],'PARTIALLY_AUTO_FIXED',text)
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
+            self.assertEqual(writer.state['status'],'PENDING')
+
+    def test_scheduled_legacy_main_excess_preserves_count_and_saves_approved_repair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,seven=True)
+            state=f['writer'].state;state['status']='PENDING'
+            original=state['images']['main'][:]
+            _,result,text=self.invoke(root,f,scheduled=True)
+            self.assertEqual(result['status'],'PARTIALLY_AUTO_FIXED',text)
+            self.assertEqual(state['status'],'PENDING')
+            self.assertEqual(state['images']['main'][1:],original[1:])
+            self.assertNotEqual(state['images']['main'][0],original[0])
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
+
+    def test_scheduled_empty_sku_pool_only_blocks_when_a_row_has_no_image(self):
+        for missing_ref in (False, True):
+            with self.subTest(missing_ref=missing_ref), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);f=self.fixture(root)
+                state=f['writer'].state
+                state['status']='PENDING'
+                state['images']['sku']=[]
+                if missing_ref:
+                    state['skus'][0].pop('skuImageUrl')
+                state_before=copy.deepcopy(state)
+                calls=[]
+                def advance(pid, status):
+                    calls.append((pid,status));state['status']=status
+                f['writer'].advance_to_image_generation=advance
+                _,result,text=self.invoke(root,f,scheduled=True)
+                self.assertEqual(result['status'],'PARTIALLY_AUTO_FIXED' if missing_ref else 'AUTO_VERIFIED',text)
+                self.assertEqual([reason for item in result['deferred_items'] for reason in item['reasons']],
+                                 ['SKU_REFERENCE_MISSING'] if missing_ref else [])
+                self.assertTrue(result['independent_verification']['ok'])
+                self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
+                self.assertEqual(state['images']['main'][0],'https://fake/upload/1')
+                self.assertEqual(state['images']['sku'],[])
+                self.assertEqual(state['skus'],state_before['skus'])
+                self.assertEqual(state['status'],'PENDING' if missing_ref else 'EDITING')
+                self.assertEqual(calls,[] if missing_ref else [(1,'EDITING')])
+
+    def test_scheduled_repairs_sku_reference_without_needing_a_pool_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root)
+            state=f['writer'].state
+            state['status']='PENDING'
+            state['images']['sku']=[]
+            state['skus'][0]['skuImageUrl']=state['images']['main'][0]
+            f['writer'].advance_to_image_generation=lambda pid,status:state.update(status=status)
+            _,result,text=self.invoke(root,f,scheduled=True)
+            self.assertEqual(result['status'],'AUTO_VERIFIED',text)
+            self.assertEqual(state['skus'][0]['skuImageUrl'],'https://fake/upload/1')
+            self.assertEqual(state['images']['sku'],[])
+            self.assertEqual(state['status'],'EDITING')
 
     def test_url_command_repairs_assigns_saves_and_independently_reads_without_agent(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -55,7 +55,11 @@ def prepare(directory,job,policy,gate):
     atomic_json(root/'automation_policy_summary.json',dict(sha256=policy.sha256,config=policy.config))
     inventory,judgements=verify_audit(root,job)
     product=json.loads((root/'audit_product.json').read_text(encoding='utf-8'))
-    options=job['image_options'];candidates=[];quality=[];proofs=[];records=[]
+    invocation=root/'process_invocation.json'
+    scheduled=invocation.is_file() and json.loads(invocation.read_text(encoding='utf-8')).get('scheduled_account') is not None
+    if scheduled and product.get('status')!='PENDING':
+        raise ValueError('SCHEDULE_PRODUCT_NO_LONGER_PENDING')
+    options=job['image_options'];candidates=[];quality=[];proofs=[];records=[];approved_observations={}
     next_sku_index=len((product.get('images') or {}).get('sku',[]))
     sku_ids=[row.get('skuId',row.get('id')) for row in product.get('skus',[])]
     invalid_sku_rows={index for index,value in enumerate(sku_ids) if type(value) not in (str,int) or not str(value).strip() or sum(str(other)==str(value) for other in sku_ids)!=1}
@@ -119,6 +123,7 @@ def prepare(directory,job,policy,gate):
                     attempt+=1
                     current_observation=bound if route in {'local','OPENCV_TELEA','OPENCV_NS'} else o
                     mask_source=None;prior_mask=None
+                    repair=None
                     try:
                         dest=root/'v2_candidates'/digest/str(attempt);dest.mkdir(parents=True,exist_ok=True)
                         ocr_ref=None
@@ -185,7 +190,7 @@ def prepare(directory,job,policy,gate):
                         if signature in reviewed_pixels:
                             quality.append(dict(ok=False,source_sha256=digest,action=attempt_action,route=route,
                                 attempt=attempt+1,reason='DUPLICATE_CANDIDATE_PIXELS',duplicate_of=reviewed_pixels[signature],
-                                candidate_pixel_sha256=signature))
+                                candidate_pixel_sha256=signature,repair=repair))
                             continue
                         reviewed_pixels[signature]=route
                         checked=inspector.inspect_v2(content['file'],repair['output_path'],product,attempt_action,repair.get('mask_path'),observation=executed)
@@ -217,8 +222,11 @@ def prepare(directory,job,policy,gate):
                                     note='Original AI replies unchanged; union mask is inpainted from original pixels.'))
                                 residual=(feedback,repair['output_path'],repair['mask_path'])
                     except (ValueError,OSError,ImportError,KeyError,TypeError,RuntimeError,cv2.error) as exc:
-                        quality.append(dict(ok=False,source_sha256=digest,action=attempt_action,route=route,
-                                            attempt=attempt+1,error_type=type(exc).__name__,reason=str(exc)))
+                        failed=dict(ok=False,source_sha256=digest,action=attempt_action,route=route,
+                                    attempt=attempt+1,error_type=type(exc).__name__,reason=str(exc))
+                        if repair and repair.get('output_path'):
+                            failed['repair']={'output_path':repair['output_path']}
+                        quality.append(failed)
                         if sha256(content['file'])!=digest:raise ValueError('ORIGINAL_CHANGED') from exc
                         if (attempt_action=='AI_REGENERATE' or isinstance(exc,BudgetExceeded) or str(exc).startswith((
                                 'RIGHTS_', 'ACTION_NOT_AUTHORIZED', 'ORIGINAL_', 'STAGED_',
@@ -241,6 +249,8 @@ def prepare(directory,job,policy,gate):
         action,o,reason,asset,twin=next(steps) if outcome is None else outcome
         result=judgements[digest]
         retained=[]
+        if scheduled and action=='DELETE':
+            action='REVIEW';reason='SCHEDULE_REQUIRES_APPROVED_REPLACEMENT'
         if action=='DELETE':
             if o and o['retail_box_status']=='PRESENT':
                 for other_digest,other in judgements.items():
@@ -255,7 +265,7 @@ def prepare(directory,job,policy,gate):
         references=[r for r in inventory['occurrences'] if r['sha256']==digest and r['target_type']=='sku_reference']
         if positions:
             for reference in references:
-                if reference['sku_row_index'] in invalid_sku_rows:
+                if reference['sku_row_index'] in invalid_sku_rows and (not scheduled or asset or twin):
                     candidates.append(dict(remedy_id='V2_REF_'+reference['id'],item_id='V2_REF_'+reference['id'],action='WEB_DEFER',
                         target={'sku_row_index':reference['sku_row_index'],'source_occurrence_id':reference['id']},
                         source={'type':'V2_VISION','sha256':digest,'url':reference['url']},checks={},evidence_ids=['full_ai_judgements.json'],v2_contract=True,reason_codes=['SKU_MAPPING_UNRESOLVED']))
@@ -301,12 +311,40 @@ def prepare(directory,job,policy,gate):
             selected_observation['watermarks']=[m for m in selected_observation.get('watermarks',[]) if mark_disposition(m)!='REMOVABLE']
         chosen=inventory['contents'][twin['candidate_sha256']] if twin else content
         if twin:selected_observation=deepcopy(judgements[twin['candidate_sha256']]['observation'])
-        records.append(dict(sha256=twin['candidate_sha256'] if twin else asset['sha256'] if asset else digest,url=twin['replacement_url'] if twin else content['urls'][0],image_id=chosen['occurrence_ids'][0],observation=selected_observation,decision='KEEP' if twin or asset and action in {'REMOVE_TEXT','AI_REGENERATE'} else action,width=chosen['width'],height=chosen['height']))
+        decision='KEEP' if twin or asset and action in {'REMOVE_TEXT','AI_REGENERATE'} else action
+        if decision=='KEEP' and selected_observation:
+            approved_observations[digest]=selected_observation
+        records.append(dict(sha256=twin['candidate_sha256'] if twin else asset['sha256'] if asset else digest,url=twin['replacement_url'] if twin else content['urls'][0],image_id=chosen['occurrence_ids'][0],observation=selected_observation,decision=decision,width=chosen['width'],height=chosen['height']))
     for occurrence in inventory['occurrences']:
         if occurrence['sha256'] is None:
             records.append(dict(sha256='MISSING_'+occurrence['id'],url=occurrence.get('url'),image_id=occurrence['id'],observation=None,decision='REVIEW',width=0,height=0))
-            candidates.append(dict(remedy_id='V2_MISSING_'+occurrence['id'],item_id='V2_MISSING_'+occurrence['id'],action='WEB_DEFER',target={'image_id':occurrence['id'],'pool':occurrence.get('pool'),'index':occurrence.get('index')},source={},checks={},evidence_ids=['full_inventory.json'],reason_codes=['SOURCE_UNAVAILABLE']))
-    selection=select_v2(product,records,allow_snapshot_rows=policy.config.get('allow_snapshot_sku_rows') is True);atomic_json(root/'v2_sku_selection.json',selection)
+            target={'image_id':occurrence['id'],'pool':occurrence.get('pool'),'index':occurrence.get('index')}
+            reason='SOURCE_UNAVAILABLE'
+            if scheduled and occurrence['target_type']=='sku_reference':
+                target['sku_row_index']=occurrence['sku_row_index']
+                if not occurrence.get('url'):reason='SKU_REFERENCE_MISSING'
+            candidates.append(dict(remedy_id='V2_MISSING_'+occurrence['id'],item_id='V2_MISSING_'+occurrence['id'],action='WEB_DEFER',target=target,source={},checks={},evidence_ids=['full_inventory.json'],reason_codes=[reason]))
+    if scheduled:
+        from mye_c_automation.sku_assignment import packaging
+        selection=dict(scope='EXISTING_SKU_IMAGE_REFERENCES',assignments={},row_assignments=[],
+                       selected_sku_images=[],reason_codes=[])
+        has_box=any(o['retail_box_status']=='PRESENT' for o in approved_observations.values())
+        for reference in inventory['occurrences']:
+            if reference['target_type']!='sku_reference' or reference['sha256'] not in approved_observations:continue
+            index=reference['sku_row_index'];sku=product['skus'][index]
+            kind=packaging(sku.get('skuName',sku.get('name','')))
+            observed=approved_observations[reference['sha256']]['retail_box_status']
+            if (kind=='without_box' and observed!='ABSENT') or (kind=='with_box' and has_box and observed!='PRESENT'):
+                candidates.append(dict(remedy_id='SCHEDULE_SKU_'+reference['id'],item_id=reference['id'],action='WEB_DEFER',
+                    target={'sku_row_index':index},source={},checks={},evidence_ids=['full_ai_judgements.json'],
+                    reason_codes=['SKU_IMAGE_PACKAGING_MISMATCH']))
+        images=product.get('images') or {}
+        if len(images.get('main') or [])>6 or images.get('detail')==[]:
+            candidates.append(dict(remedy_id='SCHEDULE_STRUCTURE',item_id='SCHEDULE_STRUCTURE',action='WEB_DEFER',
+                target={},source={},checks={},evidence_ids=['audit_product.json'],reason_codes=['EXISTING_IMAGE_STRUCTURE_REQUIRES_REVIEW']))
+    else:
+        selection=select_v2(product,records,allow_snapshot_rows=policy.config.get('allow_snapshot_sku_rows') is True)
+    atomic_json(root/'v2_sku_selection.json',selection)
     sku_candidate=None
     if selection['assignments'] or selection['row_assignments']:
         row=dict(remedy_id='V2_SKU',item_id='V2_SKU',action='SKU_ASSIGN',target={'sku_ids':list(selection['assignments'])},source={'type':'V2_SKU','sha256':canonical_state_hash(product)},checks={'vision_bound':True,'quality_passed':True},evidence_ids=['v2_sku_selection.json'],assignments=selection['assignments'],sku_pool_urls=[r['url'] for r in selection['selected_sku_images']],v2_contract=True)
@@ -367,8 +405,9 @@ def prepare(directory,job,policy,gate):
     for row in candidates:
         if row['action']=='DELETE' and row['source'].get('original_sha256',row['source']['sha256']) in blocked_hashes:
             row.update(action='WEB_DEFER',reason_codes=['CONTENT_GROUP_PARTIALLY_DEFERRED'])
-    from mye_c_automation.title_generation import prepare_title
-    candidates.extend(prepare_title(root,job,policy,judge=getattr(inspector,'judge',None)))
+    if not scheduled:
+        from mye_c_automation.title_generation import prepare_title
+        candidates.extend(prepare_title(root,job,policy,judge=getattr(inspector,'judge',None)))
     proofs=[deepcopy(row) for row in candidates if row.get('v2_contract') and row['action'] not in {'KEEP','WEB_DEFER'}]
     atomic_json(root/'v2_quality.json',{'items':quality})
     atomic_json(root/'v2_action_proofs.json',{'source_product_sha256':canonical_state_hash(product),'candidates':proofs})
@@ -580,7 +619,8 @@ def verify_content(directory,plan,writer):
         image_readback.append(dict(pool=pool,index=index,url=url,sku_id=sku_id,expected_sha256=digest,observed_sha256=observed,ok=digest is not None and observed==digest,error=error))
     for pool in ('main','detail','sku'):
         for index,url in enumerate((after.get('images') or {}).get(pool,[])):check_image(pool,index,url)
-    if plan.get('post_actions',{}).get('content_groups'):
+    from mye_c_automation.plan_v2 import is_scheduled_image_plan
+    if plan.get('post_actions',{}).get('content_groups') or is_scheduled_image_plan(plan):
         from mye_c_automation.description_images import body_image_nodes
         for row in body_image_nodes(after.get('descriptionJson')):check_image('description',row['index'],row['url'])
     for index,sku in enumerate(after.get('skus') or []):

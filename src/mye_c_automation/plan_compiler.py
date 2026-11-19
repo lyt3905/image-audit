@@ -155,6 +155,9 @@ def compile_auto_plan(directory, job, candidates, policy):
               automation={'policy_sha256':policy.sha256,'actions':[r['action'] for r in safe]})
     if job.get('account_fingerprint'):plan['precondition']['account_fingerprint']=job['account_fingerprint']
     invocation=root/'process_invocation.json'
+    scheduled=invocation.is_file() and json.loads(invocation.read_text(encoding='utf-8')).get('scheduled_account') is not None
+    if scheduled:
+        plan['evidence_refs'].append(dict(path=invocation.name,sha256=hashlib.sha256(invocation.read_bytes()).hexdigest()))
     if invocation.is_file() and policy.config.get('trim_seven_main_before_audit') is True:
         prior=json.loads(invocation.read_text(encoding='utf-8')).get('main_count_preflight')
         if prior and prior.get('status')=='AUTO_VERIFIED':
@@ -345,7 +348,8 @@ def compile_auto_plan(directory, job, candidates, policy):
                 if not path.is_relative_to(root.resolve()) or hashlib.sha256(path.read_bytes()).hexdigest()!=ref['sha256']:
                     raise ValueError('EVIDENCE_MANIFEST_FILE_CHANGED')
                 if ref['path'] not in names:names.append(ref['path'])
-        plan['evidence_refs']=[dict(path=n,sha256=hashlib.sha256((root/n).read_bytes()).hexdigest()) for n in names]
+        included={ref['path'] for ref in plan['evidence_refs']}
+        plan['evidence_refs'].extend(dict(path=n,sha256=hashlib.sha256((root/n).read_bytes()).hexdigest()) for n in names if n not in included)
         validate_plan(plan)
         atomic_json(root/'plan.v2.json',plan)
         changed=bool(plan['desired'] or plan['post_actions'])

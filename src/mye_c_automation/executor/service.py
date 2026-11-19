@@ -6,7 +6,7 @@ import tempfile
 import json
 import time
 from mye_c_automation.final_state import simulate_final_snapshot, validate_final_snapshot, pre_apply_validate
-from mye_c_automation.plan_v2 import validate_plan, planned_upload_count
+from mye_c_automation.plan_v2 import is_scheduled_image_plan, validate_plan, planned_upload_count
 from mye_c_automation.product_state import canonical_state_hash, saved_state_matches
 
 class ExecutorService:
@@ -155,6 +155,10 @@ class ExecutorService:
         from mye_c_automation.job_manager import atomic_json
         persist_uploads('UPLOADED')
         if self.automation_policy:self.automation_policy.verify_current()
+        if is_scheduled_image_plan(plan):
+            for group in post.get('content_groups',[]):
+                if group['action']=='REPLACE_TWIN' and hashlib.sha256(self.writer.fetch_image(group['replacement_url'])).hexdigest()!=group['candidate_sha256']:
+                    raise ValueError('APPROVED_ORIGINAL_BYTES_CHANGED')
         atomic_json(self.root/'expected_after.json',desired)
         if self.before_remote_write:self.before_remote_write()
         atomic_json(self.root/'save_attempt.json',{'site_save_calls':1,'state':'APPLY_UNKNOWN','expected_state_sha256':canonical_state_hash(desired)})

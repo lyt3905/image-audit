@@ -113,6 +113,34 @@ def _run_batch_product(url, **options):
     return result
 
 
+def _restart_interrupted_scheduled_job(work, job, account):
+    """Release only the original job's provably unstarted reservation."""
+    from mye_c_automation.account_coordination import account_lock
+    from mye_c_automation.execution_ledger import ExecutionLedger
+
+    if any((work/name).exists() for name in ('product_status_transition.json','save_attempt.json','apply_receipt.json')):
+        return False
+    result_path=work/'automatic_result.json'
+    if result_path.exists() and _load(result_path).get('remediation_status')!='NOT_RUN':
+        return False
+    journal=work/'local_execution.json'
+    if journal.exists() and _load(journal).get('state')!='RESERVED':
+        return False
+    identity=(account,job['shop_id'],job['pid'],job['job_id'])
+    with account_lock(account):
+        ledger=ExecutionLedger()
+        try:
+            state=ledger.state(*identity)
+            if state=='RESERVED':
+                ledger.prewrite_failed(*identity)
+                return True
+            if state=='PREWRITE_FAILED':
+                return True
+            return state is None and not journal.exists()
+        finally:
+            ledger.close()
+
+
 def process_batch(urls,*,config_dir=None,data_dir=None,shop=None,audit_only=False):
     """Run ordered groups of concurrent product jobs using one verified shop."""
     from concurrent.futures import ThreadPoolExecutor, wait
@@ -180,7 +208,8 @@ def process_batch(urls,*,config_dir=None,data_dir=None,shop=None,audit_only=Fals
 
 
 def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=False,resume=None,
-                    product_count=1,parallel_audit=False,expected_policy_sha256=None):
+                    product_count=1,parallel_audit=False,expected_policy_sha256=None,
+                    scheduled_account=None,on_job_created=None):
     """Run one configured product to a truthful terminal result, without prompts."""
     from mye_c_automation.automation_policy import AutomationPolicy
     from mye_c_automation.configuration import load_image_options
@@ -205,6 +234,7 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
     if resume:
         job=manager.load(resume);work=manager.directory(resume)
         invocation=_load(work/'process_invocation.json')
+        if invocation.get('scheduled_account') != scheduled_account:raise ValueError('RESUME_SCHEDULE_SCOPE_MISMATCH')
         preflight_resume=invocation.get('phase')=='main_count_preflight'
         if (job['pid'],job['mode'])!=(pid,mode) or not preflight_resume and (job.get('model_config'),job.get('image_options'))!=(profile,options):raise ValueError('RESUME_CONFIGURATION_OR_PRODUCT_MISMATCH')
         if shop is not None and job['shop_id']!=shop:raise ValueError('RESUME_SHOP_MISMATCH')
@@ -219,9 +249,24 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
         if shop is not None and shop!=current:raise ValueError('SHOP_MISMATCH')
         shop=current;policy.authorize(pid,shop,[],product_count=product_count,execution=execution)
         account=reader.account_fingerprint()
+        if scheduled_account is not None and (not execution or account!=scheduled_account):
+            raise ValueError('SCHEDULE_ACCOUNT_OR_MODE_MISMATCH')
         if execution:
             from mye_c_automation.account_coordination import account_lock
             product_scope.enter_context(account_lock(('product',account,shop,pid)))
+        if resume and (job.get('account_fingerprint') not in (None,account) or job['shop_id']!=shop):
+            raise ValueError('RESUME_ACCOUNT_MISMATCH')
+        if scheduled_account is not None and resume and recorded is None:
+            if _restart_interrupted_scheduled_job(work,job,account):
+                _progress(work, f'商品 {pid} · 上一次任务在写入前中断，将重新审核。')
+                manager.finish_automatic(resume,'PREWRITE_FAILED')
+                resume=None
+        if scheduled_account is not None and not resume:
+            current_product=reader.product(pid)
+            if current_product.get('id')!=pid or reader.current_shop()!=shop:
+                raise ValueError('SCHEDULE_PRODUCT_CONTEXT_MISMATCH')
+            if current_product.get('status')!='PENDING':
+                return dict(status='NO_LONGER_PENDING',pid=pid,shop=shop)
         def independent():return _reader(config)
         def finish(result, preflight):
             current_job=manager.load(job['job_id'])
@@ -240,7 +285,6 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
                 return dict(preflight,phase='main_count_preflight',job_id=resume)
             resume=None
         if resume:
-            if job.get('account_fingerprint') not in (None,account) or job['shop_id']!=shop:raise ValueError('RESUME_ACCOUNT_MISMATCH')
             if recorded and recorded.get('technical_status')=='STATUS_TRANSITION_UNVERIFIED':
                 return finish(recorded,invocation.get('main_count_preflight'))
             if (work/'product_status_transition.json').exists():
@@ -250,7 +294,7 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
                 result=resume_verification(manager,resume,reader,independent_reader_factory=independent)
                 return finish(result,invocation.get('main_count_preflight'))
         else:
-            if execution and preflight is None:
+            if execution and preflight is None and scheduled_account is None:
                 preflight_job=None
                 def created(value):
                     nonlocal preflight_job
@@ -271,7 +315,9 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
                 model_budget=dict(mode='RECORD_ONLY',usage_source='GATEWAY_REPORTED_UNVERIFIED'))
             work=manager.directory(job['job_id'])
             atomic_json(work/'process_invocation.json',dict(url=url,pid=pid,shop=shop,mode=mode,policy_sha256=policy.sha256,
-                policy_file=str(policy.path),config_directory=str(directory),main_count_preflight=preflight))
+                policy_file=str(policy.path),config_directory=str(directory),main_count_preflight=preflight,
+                scheduled_account=scheduled_account))
+            if on_job_created is not None:on_job_created(job['job_id'])
         _progress(work,f"商品 {pid} · "+('正在只读审核商品图片。' if not execution else
             '正在自动审核、整改并核验商品图片；任务 '+job['job_id']))
         if not execution:

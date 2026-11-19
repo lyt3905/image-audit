@@ -63,3 +63,15 @@
 退出 0 表示得到明确结果，仍需看状态；2 为配置/运行错误；3 为未知写入、占用或尚未完成的写入阶段。`whole_product_clean=false` 时不能声称整件完成。主图预处理与正式审核分别最多保存一次，因此触发七图规则时可有两个保存阶段。
 
 本轮开发使用离线 Fake/Mock 验证，不为演示新入口再次调用 5182 真实模型或修改线上商品。新入口的生产验收与该商品原有待复核项分别记录。
+
+## 定时自动审核
+
+定时入口为 `run.cmd scheduled-audit`，使用同一套本地配置。先运行 `run.cmd scheduled-audit --baseline-only`，读取现有待编辑商品作为基线。再在 PowerShell 中运行 `scripts\Register-ScheduledAudit.ps1`，将 `ImageAudit-ScheduledReview` 注册到 Windows 任务计划程序。每天北京时间 09:30 至 21:00 每半小时直接调用本地程序一次。上一轮仍在运行时跳过本次。运行时需要 Windows 已登录当前用户，锁屏时也可运行。
+
+后续扫描当前已授权店铺的全部待编辑商品，只处理基线之后首次发现的商品。每轮按配置限制处理件数。定时入口仅替换有已通过证据的图片，保留其余原图。首图预删除、单纯删除、标题修改和独立 SKU 重分配留在原有的手动入口。修复图仍须通过复核和回读；全部通过后才推进到待生图，有未决项时继续留在待编辑。
+
+定时审核按每个 SKU 规格实际挂载的图片判断是否通过。规格缺图或该图无法通过审核时记为待复核。商品级 SKU 图集为空时，实际规格图仍可独立通过审核。
+
+账本保存在数据目录的 `ledger/scheduled-image-audit.json`，每轮结果在 `logs/scheduled-image-audit-*.json`。如果保存结果不明确，下一轮优先用原 Job 回读确认，避免重复提交。已明确完成的部分整改不会在每次轮询时重新审核。
+
+每轮结束后更新 `reports/scheduled-review.md`，记录待复核商品、原因和对应的审核报告。浏览器可打开 `reports/scheduled-review.html`，查看原图、DeepSeek 审核意见及去水印候选图的并排对照。可运行 `run.cmd scheduled-audit --review-report-only` 根据本地账本重建清单。

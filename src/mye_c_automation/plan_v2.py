@@ -12,6 +12,10 @@ def planned_upload_count(plan):
     return len({row['sha256'] for row in (plan.get('post_actions') or {}).get('uploads',[])})
 
 
+def is_scheduled_image_plan(plan):
+    return any(ref.get('path')=='process_invocation.json' for ref in plan.get('evidence_refs',[]))
+
+
 def validate_plan(plan):
     required = {'schema','job_id','pid','shop','workflow_version','policy_version','precondition','evidence_refs','ai_judgement_refs','desired','post_actions','review'}
     automatic=isinstance(plan,dict) and plan.get('schema')=='token-opt-plan/v3'
@@ -133,6 +137,10 @@ def validate_plan(plan):
             raise ValueError('invalid references')
         for ref in plan[key]:
             _reference(ref)
+    if is_scheduled_image_plan(plan) and (not automatic or set(desired)-{'images'} or
+            set(post)-{'uploads','url_replacements','preserve_reference_urls','content_groups'} or
+            set(plan['automation']['actions'])-{'REMOVE_TEXT','REPLACE_TWIN','AI_REGENERATE'}):
+        raise ValueError('SCHEDULE_IMAGE_REPLACEMENT_SCOPE_ONLY')
     return deepcopy(plan)
 
 

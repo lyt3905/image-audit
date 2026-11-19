@@ -42,6 +42,13 @@ def main(argv=None):
     batch.add_argument('urls',nargs='*');batch.add_argument('--config-dir',type=Path);batch.add_argument('--data-root',type=Path)
     batch.add_argument('--stdin',action='store_true',help='Read one product URL per line')
     batch.add_argument('--shop',type=int);batch.add_argument('--audit-only',action='store_true')
+    scheduled=sub.add_parser('scheduled-audit',help='Process new pending products during the Beijing audit window')
+    scheduled.add_argument('--config-dir',type=Path);scheduled.add_argument('--data-root',type=Path)
+    scheduled_mode=scheduled.add_mutually_exclusive_group()
+    scheduled_mode.add_argument('--baseline-only',action='store_true',help='Initialize or check the baseline without running any audit')
+    scheduled_mode.add_argument('--run-now',action='store_true',help='Run one manual audit outside the scheduled window')
+    scheduled_mode.add_argument('--review-report-only',action='store_true',help='Refresh the local review list without accessing the management system')
+    scheduled.add_argument('--product-id',type=int,action='append',default=[],help='Select a pending product for a manual run (repeatable)')
     ui=sub.add_parser('ui',help='Open the desktop product audit window')
     ui.add_argument('--config-dir',type=Path);ui.add_argument('--data-root',type=Path)
     snapshot=sub.add_parser('audit-snapshot',help='Re-audit sealed original images through existing V2; no site reads or writes')
@@ -56,7 +63,12 @@ def main(argv=None):
         if args.command=='ui':
             from mye_c_automation.desktop import main as open_window
             return open_window(args.config_dir,args.data_root)
-        if args.command=='audit-snapshot':
+        if args.command=='scheduled-audit':
+            from mye_c_automation.scheduled_audit import run_scheduled_audit
+            result=run_scheduled_audit(config_dir=args.config_dir,data_dir=args.data_root,
+                                       baseline_only=args.baseline_only,run_now=args.run_now,product_ids=args.product_id,
+                                       review_report_only=args.review_report_only)
+        elif args.command=='audit-snapshot':
             from mye_c_automation.snapshot_audit import audit_snapshot
             result=audit_snapshot(args.source_job,args.pid,args.shop,instruction=args.instruction,config_dir=args.config_dir,data_dir=args.data_root)
         elif args.command=='process':
@@ -120,6 +132,9 @@ def main(argv=None):
             from mye_c_automation.workflow_runner import main as run
             return run(args.arguments[1:] if args.arguments[:1]==['--'] else args.arguments) or 0
         print(json.dumps(result,ensure_ascii=False))
+        if args.command=='scheduled-audit':
+            if result.get('review_report_error'):return 2
+            return {'ERROR':2,'RECOVERY_REQUIRED':3}.get(result['status'],0)
         if args.command=='process-batch' and result['halted']:return 3
         if args.command=='process':
             if result.get('technical_status') in {'APPLY_UNKNOWN','RESERVED','TRANSLATION_PENDING','STATUS_TRANSITION_UNVERIFIED'}:return 3

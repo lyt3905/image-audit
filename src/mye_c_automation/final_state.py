@@ -68,6 +68,10 @@ def simulate_final_snapshot(before_snapshot, plan, uploaded_urls=None):
   result=apply_groups(before_snapshot,result,plan,uploaded_urls)
  return result
 
+def has_empty_sku_pool(product):
+ return bool(product.get('skus')) and (product.get('images') or {}).get('sku')==[]
+
+
 def validate_final_snapshot(final_snapshot, policy=None, context=None):
  context=context or {}; before=context.get('before',{}); errors=[]; checked=[]; warnings=[]
  if 'main_reference_cleanup' in (context.get('plan',{}).get('post_actions') or {}):
@@ -78,13 +82,17 @@ def validate_final_snapshot(final_snapshot, policy=None, context=None):
   if not ok: errors.append(dict(rule_id=rule,field=path,actual=actual,expected=expected))
  images=final_snapshot.get('images') or {}
  from mye_c_automation.main_preprocessing import count_exception
+ from mye_c_automation.plan_v2 import is_scheduled_image_plan
+ scheduled=is_scheduled_image_plan(context.get('plan',{}))
+ allow_empty_sku=scheduled and has_empty_sku_pool(before)
  automatic=(count_exception(before,context.get('plan',{})) or context.get('allow_existing_main_excess') is True)
  check('IMAGES_REQUIRED','images',final_snapshot.get('images'),'mapping',isinstance(final_snapshot.get('images'),dict))
  if not isinstance(images,dict): images={}
  for pool in ('main','detail') + (('sku',) if final_snapshot.get('skus') else ()):
   urls=images.get(pool)
-  existing_empty_detail=(automatic and pool=='detail' and (before.get('images') or {}).get('detail')==[] and urls==[])
-  check('REQUIRED_POOL','images.'+pool,urls,'nonempty list or unchanged pre-existing empty detail',isinstance(urls,list) and (bool(urls) or existing_empty_detail))
+  existing_empty_detail=((automatic or scheduled) and pool=='detail' and (before.get('images') or {}).get('detail')==[] and urls==[])
+  existing_empty_sku=allow_empty_sku and pool=='sku' and urls==[]
+  check('REQUIRED_POOL','images.'+pool,urls,'nonempty list or allowed pre-existing empty pool',isinstance(urls,list) and (bool(urls) or existing_empty_detail or existing_empty_sku))
  if images:
   for pool,urls in (before.get('images') or {}).items():
    if pool not in {'main','detail','sku'}:check('PROTECTED_IMAGE_POOL','images.'+pool,images.get(pool),urls,images.get(pool)==urls)
@@ -92,8 +100,13 @@ def validate_final_snapshot(final_snapshot, policy=None, context=None):
   reviewed=scoped_detail_change(before,context.get('plan',{}))
   if FIELD in (context.get('plan',{}).get('post_actions') or {}):check('REVIEWED_DETAIL_SCOPE','images',None,'exact user-reviewed detail removal',reviewed)
   prior_count=len((before.get('images') or {}).get('main',[]))
+  if scheduled:
+   for pool in ('main','detail'):
+    count=len(images.get(pool) or [])
+    before_count=len((before.get('images') or {}).get(pool) or [])
+    check('SCHEDULE_IMAGE_COUNT_PRESERVED','images.'+pool,count,before_count,count==before_count)
   unchanged_count=reviewed and prior_count>6 and images.get('main')==(before.get('images') or {}).get('main')
-  nonincreased_excess=automatic and prior_count>6 and 0<len(images.get('main',[]))<=prior_count
+  nonincreased_excess=(automatic or scheduled) and prior_count>6 and 0<len(images.get('main',[]))<=prior_count
   if unchanged_count:warnings.append(dict(rule_id='EXISTING_MAIN_COUNT_UNCHANGED',actual=prior_count,scope='USER_REVIEWED_DETAIL_DELETION_ONLY',whole_product_verified=False))
   if nonincreased_excess:warnings.append(dict(rule_id='EXISTING_MAIN_EXCESS_NOT_INCREASED',actual=len(images['main']),prior=prior_count))
   check('MAIN_COUNT','images.main',len(images.get('main',[])),'1..6 or non-increased existing excess in bound automatic flow',1<=len(images.get('main',[]))<=6 or unchanged_count or nonincreased_excess)
@@ -104,15 +117,27 @@ def validate_final_snapshot(final_snapshot, policy=None, context=None):
    for i,url in enumerate(urls):
     existing=url in (before.get('images') or {}).get(pool,[])
     check('VALID_URL',f'images.{pool}.{i}',url,'existing reference or https URL',isinstance(url,str) and bool(url.strip()) and (existing or url.startswith(('https://','http://'))))
+ plan=context.get('plan',{})
+ content_plan=(plan.get('post_actions') or {}).get('content_groups')
+ expected_content=None
+ if content_plan and 'before' in context:
+  from mye_c_automation.image_content_plan import uploaded_from_snapshot
+  try:expected_content=simulate_final_snapshot(before,plan,uploaded_from_snapshot(before,plan,final_snapshot))
+  except (KeyError,IndexError,ValueError,TypeError):pass
+ prior_rows=before.get('skus') or []
+ expected_rows=(expected_content or {}).get('skus') or []
  for sku_index,sku in enumerate(final_snapshot.get('skus') or []):
   reference=sku.get('skuImageUrl') or sku.get('imageUrl') or sku.get('image')
-  prior_rows=before.get('skus') or []
   prior=prior_rows[sku_index] if sku_index<len(prior_rows) else {}
   prior_ref=prior.get('skuImageUrl') or prior.get('imageUrl') or prior.get('image')
+  missing_unchanged=scheduled and not reference and not prior_ref
+  expected_row=expected_rows[sku_index] if sku_index<len(expected_rows) else {}
+  expected_ref=expected_row.get('skuImageUrl') or expected_row.get('imageUrl') or expected_row.get('image')
+  verified_replacement=scheduled and bool(prior_ref) and bool(reference) and reference==expected_ref
   legacy_unchanged=bool(reference) and reference==prior_ref and reference not in (before.get('images') or {}).get('sku',[])
   if legacy_unchanged and reference not in images.get('sku',[]):
    warnings.append(dict(rule_id='LEGACY_SKU_REFERENCE_UNCHANGED',field='skus.'+str(sku_index),reference=reference))
-  check('SKU_REFERENCE','skus.'+str(sku_index),reference,'image in SKU pool or unchanged legacy SKU reference',reference in images.get('sku',[]) or legacy_unchanged)
+  check('SKU_REFERENCE','skus.'+str(sku_index),reference,'existing reference, approved replacement, or unchanged missing scheduled reference',reference in images.get('sku',[]) or legacy_unchanged or missing_unchanged or verified_replacement)
  actions=set(context.get('plan',{}).get('automation',{}).get('actions',[]))
  for field in ('status','price','weight','identityJson','titleTranslationZh','title','shippingFee'):
   if field=='identityJson' and final_snapshot.get(field) is not None and before.get(field) is not None:
@@ -139,16 +164,14 @@ def validate_final_snapshot(final_snapshot, policy=None, context=None):
   description_ok=(type(final_snapshot.get('descriptionJson')) is type(before.get('descriptionJson')) and final_snapshot.get('descriptionJson')==before.get('descriptionJson'))
   if context.get('saved_readback') is True:
    description_ok=description_content_preserved(before.get('descriptionJson'),final_snapshot.get('descriptionJson'),source_title=before.get('titleEn'),saved_title=final_snapshot.get('titleEn'))
-  if (context.get('plan',{}).get('post_actions') or {}).get('content_groups'):
-   from mye_c_automation.image_content_plan import uploaded_from_snapshot
-   try:
-    expected=simulate_final_snapshot(before,context['plan'],uploaded_from_snapshot(before,context['plan'],final_snapshot))
-    description_ok=type(final_snapshot.get('descriptionJson')) is type(expected.get('descriptionJson')) and final_snapshot.get('descriptionJson')==expected.get('descriptionJson')
+  if content_plan:
+   if expected_content is None:description_ok=False
+   else:
+    description_ok=type(final_snapshot.get('descriptionJson')) is type(expected_content.get('descriptionJson')) and final_snapshot.get('descriptionJson')==expected_content.get('descriptionJson')
     if context.get('saved_readback') is True and 'TITLE_REWRITE' in actions:
      from mye_c_automation.product_state import generated_title_readback_preserved
-     description_ok=generated_title_readback_preserved(expected.get('descriptionJson'),final_snapshot.get('descriptionJson'),source_title=before.get('titleEn'),saved_title=expected.get('titleEn'))
-    check('CONTENT_ALIAS_SYNC','images',final_snapshot.get('images'),expected.get('images'),final_snapshot.get('images')==expected.get('images'))
-   except (KeyError,IndexError,ValueError,TypeError):description_ok=False
+     description_ok=generated_title_readback_preserved(expected_content.get('descriptionJson'),final_snapshot.get('descriptionJson'),source_title=before.get('titleEn'),saved_title=expected_content.get('titleEn'))
+    check('CONTENT_ALIAS_SYNC','images',final_snapshot.get('images'),expected_content.get('images'),final_snapshot.get('images')==expected_content.get('images'))
   elif context.get('saved_readback') is True and 'TITLE_REWRITE' in actions:
    from mye_c_automation.product_state import generated_title_readback_preserved
    description_ok=generated_title_readback_preserved(before.get('descriptionJson'),final_snapshot.get('descriptionJson'),source_title=before.get('titleEn'),saved_title=context['plan']['desired'].get('titleEn'))
