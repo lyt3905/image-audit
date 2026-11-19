@@ -1,7 +1,8 @@
 """Conservative serial batch scheduling with explicit circuit-breaker outcomes."""
 import time
 
-HALT={'APPLY_UNKNOWN','BLOCKED_FATAL','STATE_DRIFT','CONTENT_REVIEW_REQUIRED','SHOP_MISMATCH','SHOP_CONTEXT_CHANGED'}
+HALT={'APPLY_UNKNOWN','BLOCKED_FATAL','STATE_DRIFT','CONTENT_REVIEW_REQUIRED','SHOP_MISMATCH',
+      'SHOP_CONTEXT_CHANGED','RESERVED','TRANSLATION_PENDING','STATUS_TRANSITION_UNVERIFIED'}
 
 def run_batch(pids,shop,policy,run_one,*,execution=True):
     if not isinstance(pids,list) or not pids or len(pids)!=len(set(pids)):raise ValueError('INVALID_BATCH')

@@ -38,8 +38,18 @@ class RepairRouter:
         mask_area=float(count/mask.size);roi_area=(x1-x0)*(y1-y0)/mask.size
         translucent=any(m.get('opacity',1)<1 for m in region['marks'])
         overlap=any(m.get('subject_overlap') is True for m in region['marks'])
-        simple=(parsed.request.get('background_complexity')=='SMOOTH' and not translucent and not overlap
-                and mask_area<=policy['opencv_max_mask_area'] and roi_area<=policy['opencv_max_roi_area'])
+        background=parsed.request.get('background_complexity')
+        simple=(not translucent and not overlap and mask_area<=policy['opencv_max_mask_area']
+                and roi_area<=policy['opencv_max_roi_area'])
+        if simple and background=='UNKNOWN' and algorithm in {'OPENCV_TELEA','OPENCV_NS'}:
+            local_mask=mask[y0:y1,x0:x1].astype(np.uint8)
+            ring=(cv2.dilate(local_mask,np.ones((7,7),np.uint8))>0) & (local_mask==0)
+            samples=parsed.pixels[y0:y1,x0:x1][ring]
+            if len(samples)>=32:
+                low,high=np.percentile(samples,[5,95],axis=0)
+                if np.all(high-low<=12):
+                    background='SMOOTH'
+        simple=simple and background=='SMOOTH'
         chosen='OPENCV_TELEA' if simple and not prefer_lama else 'LAMA_INPAINT'
         reason='SMALL_SIMPLE_BACKGROUND' if simple else 'COMPLEX_LARGE_TRANSLUCENT_OR_SUBJECT'
         if prefer_lama:

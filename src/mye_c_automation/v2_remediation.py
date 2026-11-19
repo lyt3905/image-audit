@@ -44,6 +44,7 @@ def record_seller_reassessment(root,job,policy):
 
 def prepare(directory,job,policy,gate):
     from mye_c_automation.image_repairs_v2 import remove_text, lama_torchscript
+    from mye_c_automation.budget_manager import BudgetExceeded
     from mye_c_automation.sku_assignment import select_v2
     from mye_c_automation.plan_compiler import compile_auto_plan
     root=Path(directory).resolve();inventory,judgements=verify_audit(root,job)
@@ -64,8 +65,9 @@ def prepare(directory,job,policy,gate):
     unresolved_reference_urls={row.get('skuImageUrl') or row.get('imageUrl') or row.get('image') for index,row in enumerate(product.get('skus',[])) if index in invalid_sku_rows}
     inspector=getattr(gate,'inspector',None)
     loaded_lama=getattr(inspector,'lama_backend',None)
-    for digest,content in inventory['contents'].items():
-        result=judgements[digest];action=result['decision'];o=result.get('observation');reason=None;asset=None;retained=[]
+    def repair_content(digest,content):
+        nonlocal loaded_lama
+        result=judgements[digest];action=result['decision'];o=result.get('observation');reason=None;asset=None
         twin=versions['matches'].get(digest)
         if twin:
             action='REPLACE_TWIN'
@@ -78,27 +80,56 @@ def prepare(directory,job,policy,gate):
                     from mye_c_automation.ai_judge.staged_vision import plan,effective
                     folder=root/'v2_candidates'/digest/'planning'
                     o=effective(root,digest,result) if (folder/'binding.json').exists() else plan(inspector.judge,content['file'],o,folder,product)
+                from mye_c_automation.image_repairs_v2 import pixels
+                from mye_c_automation.watermark_processing import pixel_binding
+                original_pixels = pixels(content['file']) if action=='REMOVE_TEXT' else None
+                bound, bindings = (pixel_binding.bind_text(original_pixels,o)
+                                   if action=='REMOVE_TEXT' else (o,[]))
+                binding_receipts = [binding.receipt() for binding in bindings]
                 from mye_c_automation.watermark_processing.translucent import try_repair as try_translucent
                 use_translucent = action == 'REMOVE_TEXT' and bool(o.get('translucent_text'))
-                use_ocr=not use_translucent and action=='REMOVE_TEXT' and options.get('watermark_processing',{}).get('ocr_fallback',True)
-                stages=['REMOVE_TEXT','REMOVE_TEXT'] if action=='REMOVE_TEXT' else ['AI_REGENERATE']
-                if use_translucent:
-                    stages = ['REMOVE_TEXT']
+                use_ocr=action=='REMOVE_TEXT' and options.get('watermark_processing',{}).get('ocr_fallback',True)
+                stages=[]
+                if action=='REMOVE_TEXT':
+                    if use_translucent:stages.append('translucent')
+                    stages.extend(('local','cross_image'))
+                    if use_ocr:stages.append('ocr')
+                    stages.extend(('residual','verified_telea','OPENCV_TELEA','OPENCV_NS'))
+                else:
+                    stages.append('AI_REGENERATE')
                 if action=='REMOVE_TEXT' and not use_translucent and not use_ocr and policy.permits('AI_REGENERATE') and (getattr(inspector,'image_edit_backend',None) is not None or options.get('image_edit')):
                     stages.append('AI_REGENERATE')
-                local_failed=False
-                current_observation=o;mask_source=None;prior_mask=None
-                for attempt,attempt_action in enumerate(stages):
-                    if attempt_action=='REMOVE_TEXT' and local_failed and not (use_ocr and attempt==1):continue
+                residual=None
+                telea_source=None
+                reviewed_pixels={}
+                local_algorithms=set()
+                attempt=-1
+                for route in stages:
+                    if route=='cross_image':
+                        # Finish primary attempts for the whole product before
+                        # drawing on two independently reviewed source images.
+                        yield None
+                        if not templates:
+                            quality.append(dict(ok=False,source_sha256=digest,action=action,route=route,
+                                                reason='CROSS_IMAGE_NO_CONSENSUS_TEMPLATE'))
+                            continue
+                    if route in local_algorithms or route=='residual' and residual is None:continue
+                    if route=='verified_telea' and telea_source is None:continue
+                    attempt_action='AI_REGENERATE' if route=='AI_REGENERATE' else 'REMOVE_TEXT'
+                    attempt+=1
+                    current_observation=bound if route in {'local','OPENCV_TELEA','OPENCV_NS'} else o
+                    mask_source=None;prior_mask=None
                     try:
                         dest=root/'v2_candidates'/digest/str(attempt);dest.mkdir(parents=True,exist_ok=True)
                         ocr_ref=None
                         if attempt_action=='REMOVE_TEXT':
-                            if use_ocr and attempt==1:
+                            if route=='ocr':
                                 from mye_c_automation.watermark_processing.ocr_fallback import prepare_fallback
                                 current_observation,ocr_ref=prepare_fallback(content['file'],o,dest/'ocr-fallback',inspector.judge,product,
                                     max_area=options['max_mask_area'],policy=options.get('watermark_processing'))
-                                mask_source=None;prior_mask=None
+                            if route=='residual':
+                                current_observation,mask_source,prior_mask=residual
+                                current_observation,_=pixel_binding.bind_text(pixels(mask_source),current_observation)
                             def local_lama(image,mask):
                                 nonlocal loaded_lama
                                 if loaded_lama is None:
@@ -109,12 +140,18 @@ def prepare(directory,job,policy,gate):
                                 return loaded_lama(image,mask)
                             local_lama.model_sha256=options.get('lama_model_sha256') or getattr(loaded_lama,'model_sha256',None)
                             backend = local_lama if loaded_lama is not None or options.get('lama_model_path') else None
-                            if use_translucent:
+                            if route=='cross_image':
+                                repair=cross_image.try_repair(content['file'],digest,o,dest,templates,
+                                                              options=options,lama=backend)
+                            elif route=='verified_telea':
+                                repair=pixel_binding.telea_from_verified_mask(content['file'],telea_source,bindings,dest,
+                                                                              options.get('watermark_processing'))
+                            elif route=='translucent':
                                 repair = try_translucent(content['file'],o,dest,
                                                          max_mask_area=options['max_mask_area'],lama=backend)
                             else:
                                 repair=remove_text(content['file'],current_observation,dest,rights=options['rights'],
-                                    algorithm='LAMA_INPAINT' if prior_mask or ocr_ref else 'OPENCV_NS' if attempt else None,
+                                    algorithm='LAMA_INPAINT' if route in {'ocr','residual'} else route if route.startswith('OPENCV_') else None,
                                     lama=backend,max_area=options['max_mask_area'],cache_dir=root.parent/'repair_cache',
                                     mask_source=mask_source,prior_mask=prior_mask,processing_policy=options.get('watermark_processing'))
                         else:
@@ -140,41 +177,70 @@ def prepare(directory,job,policy,gate):
                             repair=dict(input_path=content['file'],input_sha256=digest,output_path=str(path),output_sha256=sha256(path),algorithm='CONFIGURED_IMAGE_EDIT',mask_path=None)
                             atomic_json(dest/'edit.json',repair)
                         if ocr_ref:repair['ocr_fallback']=ocr_ref
-                        executed=repair.get('execution_observation',o)
+                        executed=repair.get('execution_observation',current_observation)
+                        signature=pixel_binding.pixel_digest(repair['output_path'])
+                        if route=='residual' and not ((pixel_binding.load_mask(repair['mask_path'])>0) &
+                                                      (pixel_binding.load_mask(prior_mask)==0)).any():
+                            raise ValueError('RESIDUAL_NO_NEW_MASK_COVERAGE')
+                        if signature in reviewed_pixels:
+                            quality.append(dict(ok=False,source_sha256=digest,action=attempt_action,route=route,
+                                attempt=attempt+1,reason='DUPLICATE_CANDIDATE_PIXELS',duplicate_of=reviewed_pixels[signature],
+                                candidate_pixel_sha256=signature))
+                            continue
+                        reviewed_pixels[signature]=route
                         checked=inspector.inspect_v2(content['file'],repair['output_path'],product,attempt_action,repair.get('mask_path'),observation=executed)
-                        quality.append(dict(checked,repair=repair,source_sha256=digest,action=attempt_action,attempt=attempt+1))
+                        if bindings:
+                            remaining=pixel_binding.retained_strokes(pixels(repair['output_path']),bindings,source=original_pixels)
+                            checked.update(pixel_binding=binding_receipts,pixel_bound_residuals=remaining)
+                            if remaining and checked.get('quality_status')!='FAIL_IDENTITY':
+                                checked.update(ok=False,quality_status='FAIL_WATERMARK_REMAINS')
+                        checked['candidate_pixel_sha256']=signature
+                        if (checked.get('ok') and route in {'translucent','local'}
+                                and o.get('schema_version')=='image-review.staged-v1' and len(samples)<32):
+                            extracted=cross_image.samples_for_repair(digest,content['file'],executed,repair,checked)
+                            samples.extend(extracted[:32-len(samples)])
+                        quality.append(dict(checked,repair=repair,source_sha256=digest,action=attempt_action,
+                                            route=route,attempt=attempt+1))
                         if checked.get('ok'):
                             asset=dict(path=str(Path(repair['output_path']).relative_to(root)),sha256=repair['output_sha256']);action=attempt_action;break
-                        if use_translucent:
-                            break
-                        if use_ocr and attempt==0:
-                            # Replacement attempt, never accumulate damage or add
-                            # a third residual/regeneration stage after OCR.
-                            current_observation=o;mask_source=None;prior_mask=None
-                            continue
-                        if attempt==0 and attempt_action=='REMOVE_TEXT' and checked.get('quality_status')=='FAIL_WATERMARK_REMAINS':
+                        if route=='local':
+                            local_algorithms.add(repair['algorithm'])
+                        if (route in {'local','ocr'} and repair.get('mask_path') and
+                                checked.get('quality_status')=='FAIL_WATERMARK_REMAINS'):
+                            if bindings and repair['algorithm']!='OPENCV_TELEA':
+                                telea_source=repair
                             from mye_c_automation.ai_judge.image_quality_v2 import residual_observation
                             feedback=residual_observation(executed,checked)
                             if feedback is not None:
                                 atomic_json(dest/'residual_feedback.json',dict(original_observation=o,
                                     quality=checked,derived_execution_observation=feedback,maximum_supplemental_rounds=1,
                                     note='Original AI replies unchanged; union mask is inpainted from original pixels.'))
-                                current_observation=feedback;mask_source=repair['output_path'];prior_mask=repair['mask_path']
-                                continue
-                        if checked.get('quality_status') not in {'FAIL_RETRYABLE','FAIL_WATERMARK_REMAINS'}:break
-                        # Only one alternate local algorithm. LaMa failure does not
-                        # silently become an unsuitable OpenCV repair.
-                        if repair['algorithm']=='LAMA_INPAINT':local_failed=True
+                                residual=(feedback,repair['output_path'],repair['mask_path'])
                     except (ValueError,OSError,ImportError,KeyError,TypeError,RuntimeError,cv2.error) as exc:
-                        quality.append(dict(ok=False,source_sha256=digest,action=attempt_action,attempt=attempt+1,error_type=type(exc).__name__,reason=str(exc)))
+                        quality.append(dict(ok=False,source_sha256=digest,action=attempt_action,route=route,
+                                            attempt=attempt+1,error_type=type(exc).__name__,reason=str(exc)))
                         if sha256(content['file'])!=digest:raise ValueError('ORIGINAL_CHANGED') from exc
-                        if attempt_action=='AI_REGENERATE' or use_translucent:raise
-                        if use_ocr and attempt==0:
-                            from mye_c_automation.watermark_processing.ocr_fallback import eligible_failure
-                            if not eligible_failure(str(exc)):break
-                        local_failed=True
+                        if (attempt_action=='AI_REGENERATE' or isinstance(exc,BudgetExceeded) or str(exc).startswith((
+                                'RIGHTS_', 'ACTION_NOT_AUTHORIZED', 'ORIGINAL_', 'STAGED_',
+                                'LAMA_MODEL_CHANGED', 'OCR_FALLBACK_SOURCE_CHANGED',
+                                'TRANSLUCENT_SOURCE_CHANGED', 'CROSS_IMAGE_SAMPLE_CHANGED',
+                                'BUDGET_', 'BUSINESS_VALIDATION_FAILED:',
+                        ))):raise
                 if asset is None:raise ValueError('V2_QUALITY_REJECTED')
             except (ValueError,OSError,ImportError,KeyError,TypeError,RuntimeError,cv2.error) as exc:reason=str(exc);action='REVIEW'
+        yield action,o,reason,asset,twin
+
+    from mye_c_automation.watermark_processing import cross_image
+    samples=[];templates=[];first_round={}
+    for digest,content in inventory['contents'].items():
+        steps=repair_content(digest,content)
+        first_round[digest]=(next(steps),steps)
+    templates=cross_image.consensus_templates(samples)
+    for digest,content in inventory['contents'].items():
+        outcome,steps=first_round.pop(digest)
+        action,o,reason,asset,twin=next(steps) if outcome is None else outcome
+        result=judgements[digest]
+        retained=[]
         if action=='DELETE':
             if o and o['retail_box_status']=='PRESENT':
                 for other_digest,other in judgements.items():
@@ -382,6 +448,18 @@ def verify(root,row,product):
         repair=checked['repair']
         from mye_c_automation.ai_judge.staged_vision import effective
         bound_observation=effective(root,occ['sha256'],results[occ['sha256']])
+        if 'pixel_binding' in checked:
+            from mye_c_automation.image_repairs_v2 import pixels
+            from mye_c_automation.watermark_processing.pixel_binding import bind_text, pixel_digest, retained_strokes
+            original_pixels=pixels(source['file'])
+            _,bindings=bind_text(original_pixels,bound_observation)
+            if ([binding.receipt() for binding in bindings]!=checked['pixel_binding']
+                    or pixel_digest(path)!=checked['candidate_pixel_sha256']
+                    or retained_strokes(pixels(path),bindings,source=original_pixels)):
+                raise ValueError('V2_PIXEL_BINDING_UNVERIFIED')
+        if repair.get('algorithm')=='CROSS_IMAGE_LAMA':
+            from mye_c_automation.watermark_processing.cross_image import verify_proof
+            verify_proof(root,repair,bound_observation,inventory,read('v2_quality.json')['items'])
         if repair.get('ocr_fallback'):
             from mye_c_automation.watermark_processing.ocr_fallback import verify_fallback
             verify_fallback(root,repair,source['file'],bound_observation)

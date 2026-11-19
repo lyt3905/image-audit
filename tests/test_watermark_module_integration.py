@@ -106,7 +106,7 @@ class WatermarkIntegrationTests(unittest.TestCase):
         calls=[]
         def respond(model,item,context):
             calls.append(item)
-            row=dict(task_type='image_quality_v2',item_id=item['id'],confidence=0.0,abstain=False,decision='MATCH',evidence_ids=item['evidence_ids'],checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts')})
+            row=dict(task_type='image_quality_v2',item_id=item['id'],confidence=0.0,abstain=False,decision='MATCH',evidence_ids=item['evidence_ids'],checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')})
             return dict(choices=[dict(message=dict(content=json.dumps(row)))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);r=sample(root);repair=remove_text(r['image_path'],r,root/'out',rights='OWNED_OR_LICENSED');budget=BudgetManager(dict(ai_requests=2,full_resolution_images=10))

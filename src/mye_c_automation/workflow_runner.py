@@ -1,5 +1,6 @@
 """v2 read-only workflow. Unresolved judgement always stops for review."""
 import argparse
+from contextlib import ExitStack
 import os
 import json
 from pathlib import Path
@@ -70,18 +71,18 @@ def prepare_partial_followup(source_directory,verification_directory,reader):
     return proof
 
 
-def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_factory,*,execution_ledger=None,on_job_created=None):
+def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_factory,*,execution_ledger=None,on_job_created=None,lock_timeout=30,downloader=None):
     """Remove the first main image and matching references before AI review."""
     if policy.config.get('trim_seven_main_before_audit') is not True:return {'status':'NOT_NEEDED','model_requests':0}
     from mye_c_automation.account_coordination import account_lock
     from mye_c_automation.execution_ledger import ExecutionLedger,operation_digest
     from mye_c_automation.executor.local import LocalExecutor
-    from mye_c_automation.main_preprocessing import can_remove_first_main
+    from mye_c_automation.main_preprocessing import can_remove_first_main,collect_reference_content
     from mye_c_automation.plan_compiler import compile_main_count_preflight
     from copy import deepcopy
     policy.authorize(pid,shop,[],execution=True)
     account=writer.account_fingerprint()
-    with account_lock(account):
+    with account_lock(account,timeout=lock_timeout):
         if str(writer.current_shop())!=str(shop):raise ValueError('SHOP_CONTEXT_UNVERIFIED')
         product=writer.product(pid)
         if not can_remove_first_main(product):return {'status':'NOT_NEEDED','model_requests':0}
@@ -91,7 +92,21 @@ def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_f
         root=manager.directory(job['job_id'])
         if on_job_created is not None:on_job_created(job)
         atomic_json(root/'audit_account.json',{'account_fingerprint':account,'status':'VERIFIED'})
-        plan,compiled=compile_main_count_preflight(root,job,product,policy)
+        config_dir=policy.path.parent if hasattr(policy,'path') else None
+        content=collect_reference_content(root,product,downloader=downloader,config_dir=config_dir)
+        source=product['images']['main'][0]
+        matches=content['matched_sha256']
+        if source not in matches or not can_remove_first_main(product,matches):
+            unread_source=source not in matches
+            result=dict(status='REVIEW_REQUIRED' if unread_source else 'NOT_NEEDED',
+                reason='FIRST_MAIN_UNREADABLE' if unread_source else 'NO_DISTINCT_MAIN_REMAINS',
+                phase='main_count_preflight',job_id=job['job_id'],pid=pid,shop=shop,
+                model_requests=0,site_save_calls=0,upload_calls=0,
+                unread_reference_urls=content['unread_urls'],evidence_directory=str(root))
+            atomic_json(root/'main_preflight_result.json',result)
+            manager.finish_automatic(job['job_id'],'DEFERRED')
+            return result
+        plan,compiled=compile_main_count_preflight(root,job,product,policy,content=content)
         manager.transition(job['job_id'],'NEEDS_REVIEW');manager.automatic_plan_ready(job['job_id'],compiled)
         live_dry_run(manager,job['job_id'],writer)
         ledger=execution_ledger or ExecutionLedger();owned=execution_ledger is None
@@ -112,7 +127,8 @@ def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_f
             if not ok:raise ValueError('MAIN_PREFLIGHT_INDEPENDENT_READBACK_MISMATCH')
             ledger.finish(account,shop,pid,job['job_id'],'AUTO_VERIFIED');manager.finish_automatic(job['job_id'],'AUTO_VERIFIED')
             return dict(status='AUTO_VERIFIED',job_id=job['job_id'],model_requests=0,site_save_calls=1,upload_calls=0,
-                main_count_before=len(product['images']['main']),main_count_after=len(after['images']['main']),removed_url=product['images']['main'][0])
+                main_count_before=len(product['images']['main']),main_count_after=len(after['images']['main']),removed_url=source,
+                removed_reference_urls=list(matches),unread_reference_urls=content['unread_urls'])
         except Exception:
             state=ledger.state(account,shop,pid,job['job_id'])
             if state=='RESERVED':ledger.prewrite_failed(account,shop,pid,job['job_id'])
@@ -131,6 +147,9 @@ def resume_main_count_preflight(manager,job_id,reader):
     job=manager.load(job_id);root=manager.directory(job_id)
     if reader.account_fingerprint()!=job['account_fingerprint'] or str(reader.current_shop())!=str(job['shop_id']):raise ValueError('INDEPENDENT_CONTEXT_MISMATCH')
     with account_lock(job['account_fingerprint']):
+        skipped=root/'main_preflight_result.json'
+        if skipped.exists():
+            return json.loads(skipped.read_text(encoding='utf-8'))
         plan=json.loads((root/'plan.v2.json').read_text(encoding='utf-8'))
         result=LocalExecutor(reader,root).recover_readback(plan)
         if result['write_outcome']!='MATCHED':return result
@@ -145,6 +164,8 @@ def resume_main_count_preflight(manager,job_id,reader):
         manager.finish_automatic(job_id,'AUTO_VERIFIED')
         proof=json.loads((root/'main_count_user_rule.json').read_text(encoding='utf-8'))
         result.update(status='AUTO_VERIFIED',job_id=job_id,model_requests=0,main_count_before=proof['before_count'],main_count_after=proof['after_count'],removed_url=proof['removed_url'])
+        if 'content' in proof:
+            result.update(removed_reference_urls=proof['recipe']['reference_urls'],unread_reference_urls=proof['content']['unread_urls'])
         atomic_json(root/'preflight_recovery_verification.json',result)
         return result
 
@@ -187,8 +208,8 @@ def resume_verification(manager,job_id,reader,quality_gate=None,independent_read
         finally:
             if owned:owned.close()
 
-def run_automatic(manager,job,policy,*,writer=None,auditor=None,judge=None,quality_gate=None,full_audit_reader=None,independent_reader_factory=None):
-    """Account-serialized execution, using local preauthorization instead of review clicks."""
+def run_automatic(manager,job,policy,*,writer=None,auditor=None,judge=None,quality_gate=None,full_audit_reader=None,independent_reader_factory=None,parallel_audit=False):
+    """Apply authorized plans serially per account, with optional overlapping audits."""
     from mye_c_automation.auto_workflow import prepare, verify_content, report
     from mye_c_automation.candidate_quality import CandidateQualityGate
     from mye_c_automation.executor.local import LocalExecutor
@@ -248,7 +269,9 @@ def run_automatic(manager,job,policy,*,writer=None,auditor=None,judge=None,quali
     account=bound_account if bound_account else 'readonly-unverified:'+str(getattr(writer,'coordination_key',manager.root)) if has_account_probe else account_key(writer,manager.root)
     ledger=None
     followup_proof=None
-    with account_lock(account):
+    lock_timeout=900 if parallel_audit else 30
+    with ExitStack() as account_scope:
+        account_scope.enter_context(account_lock(account,timeout=lock_timeout))
         try:
             if has_account_probe:
                 if observed_account(writer)!=bound_account:raise ValueError('ACCOUNT_CONTEXT_CHANGED')
@@ -266,6 +289,10 @@ def run_automatic(manager,job,policy,*,writer=None,auditor=None,judge=None,quali
                         manager.finish_automatic(job['job_id'],'CONTENT_REVIEW_REQUIRED')
                         return emit('CONTENT_REVIEW_REQUIRED',dict(previous_job_id=prior['job_id'],reason='PREVIOUS_JOB_EVIDENCE_REQUIRED',retry_save_allowed=False))
                     followup_proof=prepare_partial_followup(source,root/'previous-write-verification',independent_reader_factory())
+            if parallel_audit:
+                # Audit and candidate preparation work on job-local evidence.
+                # Reacquire before the live state check and all write operations.
+                account_scope.close()
             if use_full_audit:
                 from mye_c_automation.full_product_audit import run_full_audit
                 # The existing full-audit implementation owns this same Job's
@@ -311,6 +338,8 @@ def run_automatic(manager,job,policy,*,writer=None,auditor=None,judge=None,quali
                 emit(status,result)
                 return result
             if writer is None: raise ValueError('EXPLICIT_WRITER_REQUIRED')
+            if parallel_audit:
+                account_scope.enter_context(account_lock(account,timeout=lock_timeout))
             dry=live_dry_run(manager,job['job_id'],writer)
             if job['mode']=='dry_run':
                 emit('DRY_RUN_PASSED',dry)
@@ -373,6 +402,73 @@ def independent_content_check(root,plan,job,reader):
     result=verify_content(target,plan,reader)
     atomic_json(root/'independent_verification.json',dict(result,evidence_directory=str(target)))
     return dict(result,evidence_directory=str(target))
+
+def advance_completed_product(root, job, result, policy, writer_factory, reader_factory, *, lock_timeout=30):
+    """Advance only the exact independently verified product snapshot."""
+    from mye_c_automation.account_coordination import account_lock
+    from mye_c_automation.candidate_quality import sha256
+
+    if job['mode'] != 'auto_apply' or result.get('status') not in {'CLEAN', 'AUTO_VERIFIED'}:
+        return None
+    root = Path(root)
+
+    def read(path):
+        return json.loads(path.read_text(encoding='utf-8'))
+
+    deferred = root / 'deferred_items.json'
+    verification_path = root / 'independent_verification.json'
+    if not deferred.exists() or read(deferred)['items'] or not verification_path.exists():
+        return None
+    verification = read(verification_path)
+    if verification['ok'] is not True:
+        return None
+
+    pid, shop, account = job['pid'], job['shop_id'], job['account_fingerprint']
+    journal = root / 'product_status_transition.json'
+    receipt = dict(status='UNVERIFIED', target_status='EDITING', status_calls=0)
+
+    def snapshot(client):
+        product = client.product(pid)
+        if (client.account_fingerprint() != account or client.current_shop() != shop
+                or product.get('id') != pid or any(
+                    str(product[key]) != str(shop) for key in ('shopId', 'shop_id', 'shop') if key in product)):
+            raise ValueError('STATUS_TRANSITION_CONTEXT_MISMATCH')
+        return {key: value for key, value in product.items() if key != 'updatedAt'}
+
+    try:
+        evidence = Path(verification['evidence_directory']).resolve() / 'independent_after.json'
+        if (not evidence.is_relative_to(root.resolve())
+                or sha256(evidence) != verification['independent_snapshot_sha256']):
+            raise ValueError('STATUS_TRANSITION_EVIDENCE_MISMATCH')
+        before = read(evidence)
+        before.pop('updatedAt', None)
+        if before['status'] != 'PENDING':
+            return None
+        expected = dict(before, status='EDITING')
+        with account_lock(account, timeout=lock_timeout):
+            observed = snapshot(reader_factory())
+            receipt['observed_status'] = observed['status']
+            if journal.exists():
+                receipt = read(journal)
+            elif observed == before:
+                policy.authorize(pid, shop, [])
+                writer = writer_factory()
+                if snapshot(writer) != before:
+                    raise ValueError('STATUS_TRANSITION_STATE_DRIFT')
+                receipt.update(status_calls=1, before_status='PENDING')
+                atomic_json(journal, receipt)
+                try:
+                    writer.advance_to_image_generation(pid, 'EDITING')
+                except Exception as exc:
+                    receipt['write_error'] = type(exc).__name__
+                observed = snapshot(reader_factory())
+            receipt.update(observed_status=observed['status'],
+                           status='VERIFIED' if observed == expected else 'UNVERIFIED')
+            if observed == expected or journal.exists():
+                atomic_json(journal, receipt)
+    except Exception as exc:
+        receipt.update(status='UNVERIFIED', error=type(exc).__name__)
+    return receipt
 
 def run(manager, job, auditor=None, judge=None, reader=None):
     if job.get('image_workflow')=='v2':
@@ -648,6 +744,7 @@ def main(argv=None):
                 if args.image_workflow=='v2' and args.mode=='auto_apply' and policy.config.get('trim_seven_main_before_audit') is True:
                     from mye_c_automation.site_client import ReadOnlySiteClient
                     preflight=run_main_count_preflight(manager,pid,shop,policy,writer,lambda:ReadOnlySiteClient(config))
+                    if preflight['status']=='REVIEW_REQUIRED':return preflight
                     # Each stage has its own one-save writer and fresh Job.
                     writer=SiteWriteClient(transport)
                 image_options=load_image_options(args.image_options) if args.image_options else None

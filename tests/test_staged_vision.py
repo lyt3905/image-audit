@@ -8,7 +8,8 @@ def initial(action='KEEP',box=False):
         sku_suitability=dict(is_toy_photo=not box,is_retail_box_photo=box,recommended_group='WITH_RETAIL_BOX' if box else 'WITHOUT_RETAIL_BOX'),abstain=False,reason='Visible source evidence')
 
 class StagedVisionTests(unittest.TestCase):
-    def scenario(self,root,*,quality_bad=False,planning_bad=False,all_keep=False,ocr=False,translucent=False):
+    def scenario(self,root,*,quality_bad=False,planning_bad=False,all_keep=False,ocr=False,translucent=False,
+                 invalid_geometry=False):
         from test_v2_workflow import V2WorkflowTests
         from test_template_glyph_repair import fixture
         from mye_c_automation.ai_judge.client import JudgeClient
@@ -31,8 +32,11 @@ class StagedVisionTests(unittest.TestCase):
                         if special_plan:
                             value = special_plan
                         if planning_bad:value['watermarks'][0]['owner']='PRODUCT'
+                        if invalid_geometry and events.count('vision_planning')==1:
+                            value['watermarks'][0].pop('bbox')
+                            value['watermarks'][0]['polygon']=[[.1,.1],[.2,.1],[.2,.2],[.1,.1]]
                     elif task=='vision_quality':
-                        checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts']}
+                        checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed']}
                         bad=quality_bad and (quality_bad!='once' or events.count('vision_quality')==1)
                         if bad:checks['identity_preserved']=False
                         value=dict(decision='MISMATCH' if bad else 'MATCH',abstain=False,checks=checks,residual_watermarks=[],reason='Actual candidate comparison')
@@ -54,12 +58,53 @@ class StagedVisionTests(unittest.TestCase):
                 result, calls = self.scenario(Path(directory),translucent=True,quality_bad=bad,ocr=True)
                 from mye_c_automation.watermark_processing.translucent import ALGORITHM
                 evidence = json.loads((result['root']/'v2_quality.json').read_text())['items']
-                self.assertEqual([item['repair']['algorithm'] for item in evidence],[ALGORITHM])
-                self.assertEqual(calls.count('vision_quality'),1)
-                self.assertNotIn('ocr_watermark_selection',calls)
+                self.assertEqual(evidence[0]['repair']['algorithm'],ALGORITHM)
+                if bad:
+                    self.assertIn('ocr_watermark_selection',calls)
+                    self.assertGreater(len(evidence),1)
+                else:
+                    self.assertEqual(len(evidence),1)
+                    self.assertEqual(calls.count('vision_quality'),1)
+                    self.assertNotIn('ocr_watermark_selection',calls)
                 self.assertEqual(result['writer'].uploads,0 if bad else 1)
                 if not bad:
                     self.assertTrue(result['result']['content_validation']['ok'])
+
+    def test_translucent_mask_failure_continues_to_local_and_ocr(self):
+        with tempfile.TemporaryDirectory() as d, patch(
+            'mye_c_automation.watermark_processing.translucent.try_repair',
+            side_effect=ValueError('TRANSLUCENT_GLYPH_FIT_UNRELIABLE'),
+        ):
+            result,calls=self.scenario(Path(d),translucent=True,quality_bad=True,ocr=True)
+            quality=json.loads((result['root']/'v2_quality.json').read_text())['items']
+            self.assertEqual([item['route'] for item in quality[:4]],['translucent','local','cross_image','ocr'])
+            self.assertEqual(quality[2]['reason'],'CROSS_IMAGE_NO_CONSENSUS_TEMPLATE')
+            self.assertIn('ocr_watermark_selection',calls)
+            self.assertEqual(result['writer'].uploads,0)
+
+    def test_invalid_polygon_gets_a_new_plan_then_repairs(self):
+        with tempfile.TemporaryDirectory() as d:
+            result,calls=self.scenario(Path(d),invalid_geometry=True)
+            self.assertEqual(calls.count('vision_planning'),2)
+            self.assertEqual(result['writer'].uploads,1)
+
+    def test_opencv_fallback_uses_original_pixels_to_check_unclassified_background(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from mye_c_automation.watermark_processing.contracts import policy_options
+        from mye_c_automation.watermark_processing.engine import RepairRouter
+
+        pixels=np.full((100,100,3),235,dtype=np.uint8)
+        mask=np.zeros((100,100),dtype=np.uint8)
+        mask[45:55,40:60]=255
+        region=dict(mask=mask,roi=(36,41,64,59),marks=[{}])
+        parsed=SimpleNamespace(request={'background_complexity':'UNKNOWN'},pixels=pixels)
+        router=RepairRouter()
+        for algorithm in ('OPENCV_TELEA','OPENCV_NS'):
+            self.assertEqual(router.select(parsed,region,policy_options(),algorithm)[0],algorithm)
+        pixels[:,50:]=30
+        with self.assertRaisesRegex(ValueError,'UNSUITABLE_ALGORITHM'):
+            router.select(parsed,region,policy_options(),'OPENCV_TELEA')
 
     def test_native_keep_has_only_initial_requests(self):
         with tempfile.TemporaryDirectory() as d:
@@ -79,7 +124,7 @@ class StagedVisionTests(unittest.TestCase):
 
     def test_native_planning_business_conflict_does_not_repair(self):
         with tempfile.TemporaryDirectory() as d:
-            result,calls=self.scenario(Path(d),planning_bad=True)
+            result,calls=self.scenario(Path(d),planning_bad=True,invalid_geometry=True)
             self.assertEqual(calls.count('vision_planning'),1);self.assertNotIn('vision_quality',calls);self.assertEqual(result['writer'].uploads,0)
 
     def test_native_second_quality_failure_never_uploads(self):
@@ -87,16 +132,17 @@ class StagedVisionTests(unittest.TestCase):
             result,calls=self.scenario(Path(d),quality_bad=True)
             self.assertEqual(result['writer'].uploads,0);self.assertEqual(calls.count('vision_quality'),1)
 
-    def test_staged_ocr_fallback_shares_two_candidates_and_has_no_fabricated_scores(self):
+    def test_staged_ocr_fallback_does_not_rejudge_identical_pixels(self):
         with tempfile.TemporaryDirectory() as d:
             result,calls=self.scenario(Path(d),quality_bad='once',ocr=True)
-            self.assertEqual(calls.count('ocr_watermark_selection'),1);self.assertEqual(calls.count('vision_quality'),2)
-            self.assertEqual(result['writer'].uploads,1)
+            self.assertEqual(calls.count('ocr_watermark_selection'),1);self.assertEqual(calls.count('vision_quality'),1)
+            self.assertEqual(result['writer'].uploads,0)
             quality=json.loads((result['root']/'v2_quality.json').read_text())['items']
-            self.assertEqual(len(quality),2)
-            for q in quality:
-                self.assertNotIn('confidence',q['repair']['execution_observation'])
-                for mark in q['repair']['execution_observation']['watermarks']:self.assertNotIn('confidence',mark)
+            ocr=next(row for row in quality if row['route']=='ocr')
+            self.assertEqual(ocr['reason'],'DUPLICATE_CANDIDATE_PIXELS')
+            self.assertEqual(ocr['duplicate_of'],'local')
+            self.assertEqual(ocr['candidate_pixel_sha256'],quality[0]['candidate_pixel_sha256'])
+            self.assertNotIn('confidence',quality[0]['repair']['execution_observation'])
 
     def test_modified_planning_evidence_cannot_reapprove_asset(self):
         from mye_c_automation.v2_remediation import verify
@@ -141,11 +187,12 @@ class StagedVisionTests(unittest.TestCase):
         for change in [{},{'kind':'STORE_WATERMARK','owner':'THIRD_PARTY_STORE','bbox':[.1,.1,1.1,.3]}]:
             with self.assertRaises(ValueError):validate_phase('planning',dict(watermarks=[dict(mark,**change)],preserve_regions=[],reason='target'))
 
-    def test_quality_requires_five_checks_and_consistent_decision(self):
-        from mye_c_automation.ai_judge.staged_vision import validate_phase
-        checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts']}
+    def test_quality_requires_four_checks_and_consistent_decision(self):
+        from mye_c_automation.ai_judge.staged_vision import phase_prompt, validate_phase
+        checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed']}
         row=dict(decision='MATCH',abstain=False,checks=checks,residual_watermarks=[],reason='Actual result preserved')
         validate_phase('quality',row)
+        self.assertNotIn('no_new_artifacts',phase_prompt('quality'))
         for key in checks:
             value=copy.deepcopy(row);value['checks'][key]=False
             with self.assertRaises(ValueError):validate_phase('quality',value)

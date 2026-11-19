@@ -81,7 +81,7 @@ class V2WorkflowTests(unittest.TestCase):
             self.assertNotIn('descriptionJson',context);self.assertNotIn('scene',json.dumps(item));calls.append(item['task_type'])
             phase=item['task_type'].removeprefix('vision_')
             if phase=='quality':
-                checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts')}
+                checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')}
                 if quality_fail:checks['identity_preserved' if quality_fail=='identity' else 'overlay_removed']=False
                 result=dict(task_type=item['task_type'],item_id=item['id'],confidence=.95,abstain=False,decision='MATCH',checks=checks)
                 if quality_fail is True:
@@ -170,7 +170,8 @@ class V2WorkflowTests(unittest.TestCase):
             s=self.scenario(root,['REMOVE_TEXT','KEEP'],quality_fail=True)
             self.assertEqual(s['writer'].uploads,0)
             records=json.loads((s['root']/'v2_quality.json').read_text())['items']
-            self.assertEqual(len(records),2)
+            self.assertEqual([r['route'] for r in records],['local','cross_image','residual','OPENCV_TELEA','OPENCV_NS'])
+            self.assertTrue(all(not r['ok'] for r in records))
 
     def test_configured_fake_edit_uses_existing_budget_and_quality(self):
         import sqlite3
@@ -187,13 +188,14 @@ class V2WorkflowTests(unittest.TestCase):
             self.assertEqual(summary['ai']['metrics_completeness'],'VERIFIED')
             self.assertEqual(summary['ai']['reported_requests'],len(s['calls'])+1)
 
-    def test_identity_damage_does_not_retry_alternate_algorithm(self):
+    def test_identity_damage_rejects_candidate_and_tries_other_local_algorithms(self):
         with tempfile.TemporaryDirectory() as root:
             s=self.scenario(root,['REMOVE_TEXT','KEEP'],quality_fail='identity')
             self.assertEqual(s['writer'].uploads,0)
             records=json.loads((s['root']/'v2_quality.json').read_text())['items']
-            self.assertEqual(len(records),1)
+            self.assertEqual([r['route'] for r in records],['local','cross_image','OPENCV_TELEA','OPENCV_NS'])
             self.assertEqual(records[0]['quality_status'],'FAIL_IDENTITY')
+            self.assertTrue(all(not r['ok'] for r in records))
 
     def test_unknown_save_has_no_resend(self):
         from mye_c_automation.executor.local import LocalExecutor

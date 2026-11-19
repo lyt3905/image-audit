@@ -92,7 +92,6 @@ class VisualQualityInspector:
         if not ok and len(rows)==1 and all(r and not r.get('abstain') and 'checks' in r for r in rows):
             if any(not all(r['checks'][k] for k in ('identity_preserved','packaging_preserved','protected_print_preserved')) for r in rows):status='FAIL_IDENTITY'
             elif any(not r['checks']['overlay_removed'] for r in rows):status='FAIL_WATERMARK_REMAINS'
-            elif any(not r['checks']['no_new_artifacts'] for r in rows):status='FAIL_RETRYABLE'
         if guard['status']=='REMAINS':
             ok=False
             if status!='FAIL_IDENTITY':status='FAIL_WATERMARK_REMAINS'

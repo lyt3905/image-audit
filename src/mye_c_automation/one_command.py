@@ -1,16 +1,20 @@
 """URL/configuration entry; all business execution belongs to workflow_runner."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
+from time import perf_counter
 from datetime import datetime,timezone
 from urllib.parse import urlsplit
 
 from mye_c_automation.job_manager import JobManager, atomic_json
 from mye_c_automation.paths import config_root, initialize_data
+
+BATCH_PROGRESS_INTERVAL = 15
 
 
 def _load(path):
@@ -60,10 +64,6 @@ def _reader(config):
     return ReadOnlySiteClient(config)
 
 
-def _scoped_path(directory,pid,name):
-    scoped=directory/'products'/str(pid)/name
-    return scoped if scoped.exists() else directory/name
-
 def _progress(directory,message):
     with (directory/'process_events.jsonl').open('a',encoding='utf-8') as stream:
         stream.write(json.dumps(dict(at=datetime.now(timezone.utc).isoformat(),message=message),ensure_ascii=False)+'\n')
@@ -91,11 +91,96 @@ def _summary(directory,job,result,preflight=None):
         independent_verification={k:independent[k] for k in ('ok','description_exact','protected_fields_exact','title_exact','sku_references_exact','evidence_directory') if k in independent},
         report=str(directory/'report.md'),evidence_directory=str(directory),result_path=str(directory/'process_result.json'))
     if preflight:out['main_count_preflight']=preflight
+    if 'product_status_transition' in result:
+        out['product_status_transition']=result['product_status_transition']
     atomic_json(directory/'process_result.json',out)
     return out
 
 
-def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=False,resume=None):
+def _run_batch_product(url, **options):
+    payload = json.dumps({'url': url, **options}, default=str)
+    child = subprocess.run(
+        [sys.executable, '-u', '-m', 'mye_c_automation.one_command'],
+        input=payload, stdout=subprocess.PIPE, encoding='utf-8',
+        env=dict(os.environ, PYTHONIOENCODING='utf-8'),
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    if child.returncode:
+        raise ValueError('PRODUCT_WORKER_FAILED')
+    result = json.loads(child.stdout.splitlines()[-1])
+    if not isinstance(result, dict) or 'status' not in result:
+        raise ValueError('INVALID_PRODUCT_WORKER_RESULT')
+    return result
+
+
+def process_batch(urls,*,config_dir=None,data_dir=None,shop=None,audit_only=False):
+    """Run ordered groups of concurrent product jobs using one verified shop."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from mye_c_automation.automation_policy import AutomationPolicy
+    from mye_c_automation.batch_scheduler import HALT
+
+    directory=config_root(config_dir)
+    config=_load(directory/'site.local.json')
+    pids=[product_id_from_url(url,config.get('base')) for url in urls]
+    if not pids or len(pids)!=len(set(pids)):raise ValueError('INVALID_BATCH')
+    policy=AutomationPolicy.load(directory/'automation.local.json')
+    width=min(5,policy.config['max_products_per_run'])
+    allowed=set(policy.config['pid_allowlist'])
+    unauthorized=[pid for pid in pids if allowed and pid not in allowed]
+    if unauthorized:
+        raise ValueError('以下商品不在公共配置的授权范围内：'+', '.join(map(str,unauthorized)))
+    current=_reader(config).current_shop()
+    if type(current) is not int or current<=0:raise ValueError('SHOP_CONTEXT_UNVERIFIED')
+    if shop is not None and shop!=current:raise ValueError('SHOP_MISMATCH')
+    for pid in pids:
+        policy.authorize(pid,current,[],product_count=min(width,len(pids)),execution=not audit_only)
+    urls_by_pid=dict(zip(pids,urls))
+
+    def run_one(pid,group_size):
+        print(f'正在处理商品 {pid}',file=sys.stderr,flush=True)
+        try:
+            result=_run_batch_product(urls_by_pid[pid],config_dir=directory,data_dir=data_dir,shop=current,
+                audit_only=audit_only,product_count=group_size,parallel_audit=True,
+                expected_policy_sha256=policy.sha256)
+        except Exception as exc:
+            result={'status':'APPLY_UNKNOWN','error':type(exc).__name__}
+        details=[str(pid),result['status']]
+        details.extend(result[key] for key in ('job_id','report','message','error')
+                       if isinstance(result.get(key),str) and result[key])
+        print('商品 '+' · '.join(details),file=sys.stderr,flush=True)
+        return {'pid':pid,'shop':current,'result':result}
+
+    items=[]
+    halted=False
+    started=perf_counter()
+    with ThreadPoolExecutor(max_workers=min(width,len(pids))) as workers:
+        for offset in range(0,len(pids),width):
+            group=pids[offset:offset+width]
+            print(f'第 {offset//width+1} 批 · {len(group)} 件',file=sys.stderr,flush=True)
+            futures={workers.submit(run_one,pid,len(group)):pid for pid in group}
+            pending=set(futures)
+            while pending:
+                _, pending=wait(pending,timeout=BATCH_PROGRESS_INTERVAL)
+                if pending:
+                    active=', '.join(str(pid) for future,pid in futures.items() if future in pending)
+                    print(f'本批已返回 {len(group)-len(pending)}/{len(group)} 件，仍在处理：{active}',
+                          file=sys.stderr,flush=True)
+            rows=[future.result() for future in futures]
+            items.extend(rows)
+            if any(row['result'].get(key) in HALT | {'FAILED','ERROR'} for row in rows
+                   for key in ('status','technical_status')):
+                halted=True
+                break
+    not_started=pids[len(items):]
+    if not_started:
+        print('未启动商品：'+', '.join(map(str,not_started)),file=sys.stderr,flush=True)
+    return {'schema':'auto-batch/v1','items':items,'halted':halted,'not_started':not_started,
+            'elapsed_ms':round((perf_counter()-started)*1000,3),
+            'product_concurrency':min(width,len(pids)),'write_concurrency':1}
+
+
+def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=False,resume=None,
+                    product_count=1,parallel_audit=False,expected_policy_sha256=None):
     """Run one configured product to a truthful terminal result, without prompts."""
     from mye_c_automation.automation_policy import AutomationPolicy
     from mye_c_automation.configuration import load_image_options
@@ -103,17 +188,20 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
     from mye_c_automation.model_config import load_config
     directory=config_root(config_dir);config=_load(directory/'site.local.json')
     pid=product_id_from_url(url,config.get('base'))
-    policy=AutomationPolicy.load(_scoped_path(directory,pid,'automation.local.json'))
+    policy=AutomationPolicy.load(directory/'automation.local.json')
+    if expected_policy_sha256 is not None and policy.sha256!=expected_policy_sha256:
+        raise ValueError('AUTOMATION_POLICY_CHANGED')
     profile=load_config(directory/'model.local.json')
-    options=load_image_options(_scoped_path(directory,pid,'image-options.local.json'))
+    options=load_image_options(directory/'image-options.local.json')
     load_download_options(directory)
     execution=not audit_only
     # Check disabled policies/PID restrictions before creating any network session.
     if execution and not policy.config['enabled']:raise ValueError('AUTO_APPLY_DISABLED')
     if policy.config['pid_allowlist'] and pid not in policy.config['pid_allowlist']:raise ValueError('PID_NOT_AUTHORIZED')
-    if shop is not None:policy.authorize(pid,shop,[],execution=execution)
+    if shop is not None:policy.authorize(pid,shop,[],product_count=product_count,execution=execution)
     root=initialize_data(data_dir);manager=JobManager(root/'jobs')
     mode='audit' if audit_only else 'auto_apply'
+    recorded=None
     if resume:
         job=manager.load(resume);work=manager.directory(resume)
         invocation=_load(work/'process_invocation.json')
@@ -123,15 +211,28 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
         if invocation['policy_sha256']!=policy.sha256 or invocation['url']!=url:raise ValueError('RESUME_POLICY_OR_URL_MISMATCH')
         if (work/'process_result.json').exists():
             recorded=_load(work/'process_result.json')
-            if recorded.get('technical_status') not in {'APPLY_UNKNOWN','CONTENT_REVIEW_REQUIRED','TRANSLATION_PENDING'}:return recorded
-    with _runtime_environment(directory,root):
-        from mye_c_automation.workflow_runner import run_automatic,run_main_count_preflight,resume_main_count_preflight
+            if recorded.get('technical_status') not in {'APPLY_UNKNOWN','CONTENT_REVIEW_REQUIRED','TRANSLATION_PENDING','STATUS_TRANSITION_UNVERIFIED'}:return recorded
+    with _runtime_environment(directory,root), ExitStack() as product_scope:
+        from mye_c_automation.workflow_runner import advance_completed_product,run_automatic,run_main_count_preflight,resume_main_count_preflight
         reader=_reader(config);current=reader.current_shop()
         if type(current) is not int or current<=0:raise ValueError('SHOP_CONTEXT_UNVERIFIED')
         if shop is not None and shop!=current:raise ValueError('SHOP_MISMATCH')
-        shop=current;policy.authorize(pid,shop,[],execution=execution)
+        shop=current;policy.authorize(pid,shop,[],product_count=product_count,execution=execution)
         account=reader.account_fingerprint()
+        if execution:
+            from mye_c_automation.account_coordination import account_lock
+            product_scope.enter_context(account_lock(('product',account,shop,pid)))
         def independent():return _reader(config)
+        def finish(result, preflight):
+            current_job=manager.load(job['job_id'])
+            transition=advance_completed_product(work,current_job,result,policy,lambda:_writer(config),independent,
+                lock_timeout=900 if parallel_audit else 30)
+            if transition is not None:
+                verified=transition['status']=='VERIFIED'
+                result=dict(result,product_status_transition=transition,
+                            technical_status=result['status'] if verified else 'STATUS_TRANSITION_UNVERIFIED')
+                _progress(work,f"商品 {pid} · "+('已确认进入待生图。' if verified else '待生图状态尚未确认，请查看任务结果。'))
+            return _summary(work,current_job,result,preflight)
         preflight=None
         if resume and preflight_resume:
             preflight=resume_main_count_preflight(manager,resume,independent())
@@ -140,10 +241,14 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
             resume=None
         if resume:
             if job.get('account_fingerprint') not in (None,account) or job['shop_id']!=shop:raise ValueError('RESUME_ACCOUNT_MISMATCH')
+            if recorded and recorded.get('technical_status')=='STATUS_TRANSITION_UNVERIFIED':
+                return finish(recorded,invocation.get('main_count_preflight'))
+            if (work/'product_status_transition.json').exists():
+                return finish(_load(work/'automatic_result.json'),invocation.get('main_count_preflight'))
             if (work/'local_execution.json').exists():
                 from mye_c_automation.workflow_runner import resume_verification
                 result=resume_verification(manager,resume,reader,independent_reader_factory=independent)
-                return _summary(work,job,result)
+                return finish(result,invocation.get('main_count_preflight'))
         else:
             if execution and preflight is None:
                 preflight_job=None
@@ -151,21 +256,24 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
                     nonlocal preflight_job
                     preflight_job=value
                     atomic_json(manager.directory(value['job_id'])/'process_invocation.json',dict(url=url,pid=pid,shop=shop,mode=mode,policy_sha256=policy.sha256,phase='main_count_preflight'))
-                    _progress(manager.directory(value['job_id']),'正在删除原首图并核验保存结果，随后开始 AI 审核。')
-                try:preflight=run_main_count_preflight(manager,pid,shop,policy,_writer(config),independent,on_job_created=created)
+                    _progress(manager.directory(value['job_id']),f'商品 {pid} · 正在删除原首图并核验保存结果。')
+                try:preflight=run_main_count_preflight(manager,pid,shop,policy,_writer(config),independent,
+                    on_job_created=created,lock_timeout=900 if parallel_audit else 30)
                 except Exception:
                     if preflight_job:
                         path=manager.directory(preflight_job['job_id']);journal=_load(path/'local_execution.json') if (path/'local_execution.json').exists() else {}
                         if journal.get('state') in {'APPLY_UNKNOWN','STRUCTURE_CHECKED'}:
                             return dict(status='APPLY_UNKNOWN',technical_status='APPLY_UNKNOWN',phase='main_count_preflight',job_id=preflight_job['job_id'],pid=pid,shop=shop,retry_save_allowed=False,evidence_directory=str(path))
                     raise
+                if preflight['status']=='REVIEW_REQUIRED':return preflight
             limits=dict(ai_requests=policy.config['max_ai_requests_per_job'],full_resolution_images=10000,site_save=1)
             job=manager.create(pid,shop,limits,mode=mode,image_workflow='v2',image_options=options,model_config=profile,
                 model_budget=dict(mode='RECORD_ONLY',usage_source='GATEWAY_REPORTED_UNVERIFIED'))
             work=manager.directory(job['job_id'])
             atomic_json(work/'process_invocation.json',dict(url=url,pid=pid,shop=shop,mode=mode,policy_sha256=policy.sha256,
                 policy_file=str(policy.path),config_directory=str(directory),main_count_preflight=preflight))
-        _progress(work,'正在只读审核商品图片。' if not execution else '正在自动审核、整改并核验商品图片；任务 '+job['job_id'])
+        _progress(work,f"商品 {pid} · "+('正在只读审核商品图片。' if not execution else
+            '正在自动审核、整改并核验商品图片；任务 '+job['job_id']))
         if not execution:
             from mye_c_automation.full_product_audit import run_full_audit
             result=run_full_audit(manager.root,pid,shop,reader,manager=manager,job=job)
@@ -178,9 +286,17 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
                 write(work,manager.load(job['job_id']),outcome['status'],outcome)
             return _summary(work,manager.load(job['job_id']),outcome)
         try:
-            result=run_automatic(manager,job,policy,writer=_writer(config),full_audit_reader=reader,independent_reader_factory=independent)
+            result=run_automatic(manager,job,policy,writer=_writer(config),full_audit_reader=reader,
+                independent_reader_factory=independent,parallel_audit=parallel_audit)
         except Exception:
             if (work/'automatic_result.json').exists():
                 return _summary(work,manager.load(job['job_id']),_load(work/'automatic_result.json'),preflight)
             raise
-        return _summary(work,manager.load(job['job_id']),result,preflight)
+        return finish(result,preflight)
+
+
+if __name__=='__main__':
+    try:
+        print(json.dumps(process_product(**json.load(sys.stdin)),ensure_ascii=False))
+    except (OSError,ValueError) as exc:
+        print(json.dumps({'status':'ERROR','message':str(exc)},ensure_ascii=False))

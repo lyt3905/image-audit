@@ -36,7 +36,7 @@ class DeepSeekOnlyTests(unittest.TestCase):
         self.assertEqual([m for m,_ in calls],['deepseek-v4.1-flash'])
 
     def test_old_pair_profile_cannot_invoke_mimo_for_quality(self):
-        client,calls=self.client(lambda m,i:dict(task_type='image_quality_v2',item_id=i['id'],decision='MATCH',confidence=.8,abstain=False,evidence_ids=i['evidence_ids'],checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts')}))
+        client,calls=self.client(lambda m,i:dict(task_type='image_quality_v2',item_id=i['id'],decision='MATCH',confidence=.8,abstain=False,evidence_ids=i['evidence_ids'],checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')}))
         client.models=('deepseek-v4.1-flash','mimo-v2.6-pro')
         result=client.classify('image_quality_v2',dict(self.item,task_type='image_quality_v2'),{})
         self.assertEqual(result['status'],'CLEAN')

@@ -34,6 +34,13 @@ class SiteWriteClient:
     def upload(self,path):
         self.metrics['upload_calls'] += 1
         return self.site.upload(path)
+
+    def advance_to_image_generation(self, pid, status):
+        if status != 'EDITING' or self.metrics['status_calls']:
+            raise ValueError('INVALID_IMAGE_GENERATION_TRANSITION')
+        self.metrics['status_calls'] += 1
+        return self.site.status(pid, status)
+
     def fetch_image(self,url):
         import urllib.request
         from mye_c_automation.image_http import image_headers

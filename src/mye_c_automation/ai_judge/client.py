@@ -249,7 +249,7 @@ class JudgeClient:
             with self._metrics_lock:self.metrics['cache_hits']+=1
             return cached
         except (OSError,KeyError,ValueError,TypeError):pass
-        maximum=1+(self.vision_retry_limit if phase=='initial' else min(1,self.vision_retry_limit) if phase=='planning' else 0)
+        maximum=1+(self.vision_retry_limit if phase=='initial' else 1 if phase=='planning' else 0)
         feedback=None
         for attempt in range(maximum):
             text=prompt+'\n'+json.dumps(payload,ensure_ascii=False)
@@ -273,7 +273,12 @@ class JudgeClient:
                 self.result_cache.put(key,value,lambda v:validate_phase(phase,v['result']));return value
             except (ValueError,OSError,KeyError,TypeError) as exc:
                 code=failure_code(exc)
-                if attempt+1==maximum or not retry_allowed(code,parsed):raise
+                geometry_retry=(phase=='planning' and str(exc) in {
+                    'AMBIGUOUS_REGION','INVALID_BBOX','INVALID_POLYGON','EMPTY_POLYGON',
+                    'DUPLICATE_POLYGON_VERTEX','SELF_INTERSECTING_POLYGON','REGION_TYPE_MISMATCH',
+                })
+                configured_retry=(phase!='planning' or self.vision_retry_limit>0) and retry_allowed(code,parsed)
+                if attempt+1==maximum or not (geometry_retry or configured_retry):raise
                 feedback=str(exc)[:1200]
 
     def select_ocr_regions(self,source,numbered,regions,observation,context):

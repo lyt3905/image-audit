@@ -187,6 +187,37 @@
         {
           "type": "object",
           "properties": {
+            "main_reference_cleanup": {
+              "type": "object",
+              "properties": {
+                "schema": {
+                  "enum": ["main-reference-cleanup/v1", "main-reference-cleanup/v2"]
+                },
+                "removed_url": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "before_count": {
+                  "type": "integer",
+                  "minimum": 2
+                },
+                "after_count": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "reference_urls": {
+                  "type": "array",
+                  "items": {"type": "string", "minLength": 1},
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              },
+              "required": ["schema", "removed_url", "before_count", "after_count"],
+              "if": {"properties": {"schema": {"const": "main-reference-cleanup/v2"}}},
+              "then": {"required": ["reference_urls"]},
+              "else": {"not": {"required": ["reference_urls"]}},
+              "additionalProperties": false
+            },
             "uploads": {
               "type": "array",
               "items": {

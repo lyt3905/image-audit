@@ -13,6 +13,13 @@ class BatchTests(unittest.TestCase):
         calls=[]
         result=run_batch([1,2,3],7,AutomationPolicy(CONFIG),lambda pid,shop:calls.append(pid) or {'status':'APPLY_UNKNOWN'})
         self.assertEqual(calls,[1]);self.assertTrue(result['halted']);self.assertEqual(result['not_started'],[2,3])
+
+    def test_pending_status_halts_remaining(self):
+        for status in ('TRANSLATION_PENDING','RESERVED'):
+            with self.subTest(status=status):
+                result=run_batch([1,2],7,AutomationPolicy(CONFIG),lambda *_:{'technical_status':status})
+                self.assertTrue(result['halted'])
+                self.assertEqual(result['not_started'],[2])
     def test_failure_isolated_unless_integrity_fatal(self):
         result=run_batch([1,2,3],7,AutomationPolicy(CONFIG),lambda pid,shop:{'status':'DEFERRED' if pid==2 else 'AUTO_VERIFIED'})
         self.assertEqual(len(result['items']),3)

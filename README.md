@@ -8,7 +8,7 @@
 
 0.2.35 默认优先复用旧成功方案的重复字形匹配与有限印刷重建；保留实际候选质量复核。见 [默认精细字形去水印](docs/default-precise-watermarks.md)。
 
-默认正式流程先删除原首图及其同 URL 商品图片引用，独立回读确认后再启动 DeepSeek 审核。删除后须至少保留一张主图。见 [完整工作流](docs/current-workflow.md)。
+默认正式流程先按图片内容识别原首图的各处引用，同步删除后独立回读，再启动 DeepSeek 审核。删除后须至少保留一张主图。见 [完整工作流](docs/current-workflow.md)。
 
 # MyE-C Automation
 
@@ -24,7 +24,15 @@
 
 独立的 AliExpress 商品图片 V2 自动化软件，业务基准为 `68e168f1a08c6338cb0964dffbd021bb5e484556`。原 Skill 不参与安装或运行。
 
-当前本地版本 0.2.37，以命令行和运行配套为范围：配置初始化/离线检查、独立权重安装、部署审查、同照片替换权限和旧模板资源。图片下载与回读使用[统一完整请求标识](docs/image-http-profile.md)。同时支持[已知保存成功的部分任务续办](docs/verified-partial-followup.md)、[SKU图片按包装分别选择](docs/sku-image-selection.md)、[下载失败重试](docs/download-retries.md)及[七张主图预处理/宣传图规则](docs/seven-main-and-seller-posters.md)。图形界面按用户选择推迟到下一轮，草稿保存在 `experimental/desktop/`，不随当前软件安装。历史报告保留。
+图片下载与回读使用[统一完整请求标识](docs/image-http-profile.md)。同时支持[已知保存成功的部分任务续办](docs/verified-partial-followup.md)、[SKU 图片按包装分别选择](docs/sku-image-selection.md)和[下载失败重试](docs/download-retries.md)。
+
+### 图形界面
+
+在项目目录运行 `.\run.cmd ui`。已安装的软件可运行 `myec-automation ui`。如果配置在其他目录，启动时加 `--config-dir "配置目录"`，也可在窗口中选择。
+
+输入商品 ID 或完整后台网址后点击「开始」。窗口默认选中「正式全流程」，每批确认一次。也可切换为「只读审核」。
+
+批量运行可一次粘贴完整商品清单，每行一个 ID 或网址，也可用逗号分隔。去重后按输入顺序分组，每批最多 5 件并行审核，同一账号的写入依次执行。当前批结束后自动启动下一批。遇到保存状态待确认或完整性错误时，流程保留当前批各任务的结果并列出尚未启动的商品。
 
 上传地址支持后台地址末尾带斜杠。首次上传明确被拒绝、且尚未进入商品保存阶段的任务，可由受限续办接口建立新任务；保存结果未知时仍禁止盲重试。详见[上传失败与续办](docs/upload-recovery.md)。
 
@@ -38,7 +46,7 @@
 .\run.cmd process https://39.107.244.239/products/5182
 ```
 
-程序自行完成配置和密钥加载、下载重试、审核整改、SKU选图、受限保存和新登录会话独立回读，无需 Agent 衔接。5182 专用本地配置沿用已确认范围；其他商品需配置对应策略。`--audit-only` 仅审核，`--resume JOB_ID` 处理同一任务的中断恢复，未知保存不重复写入。
+程序自行完成配置和密钥加载、下载重试、审核整改、SKU 选图、受限保存和新登录会话独立回读。商品授权由公共配置统一管理。`--audit-only` 仅审核。`--resume JOB_ID` 处理同一任务的中断恢复，保存结果未知时只执行回读核验。
 
 当前交付范围、逐项验收和后续限制见 [交付状态](docs/DELIVERY_STATUS.md)。
 

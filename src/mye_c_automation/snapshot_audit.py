@@ -73,7 +73,7 @@ def audit_snapshot(source_job, pid, shop, *, instruction, config_dir=None, data_
     from mye_c_automation.automation_policy import AutomationPolicy
     from mye_c_automation.full_product_audit import run_full_audit
     from mye_c_automation.model_config import load_config
-    from mye_c_automation.one_command import _runtime_environment, _scoped_path
+    from mye_c_automation.one_command import _runtime_environment
     from mye_c_automation.paths import config_root, data_root, initialize_data
     if not isinstance(instruction, str) or not instruction.strip():
         raise ValueError('SNAPSHOT_NEW_INSTRUCTION_REQUIRED')
@@ -84,7 +84,7 @@ def audit_snapshot(source_job, pid, shop, *, instruction, config_dir=None, data_
     reader = SnapshotReader(source, pid, shop)
     before = _files(source)
     config = config_root(config_dir)
-    policy = AutomationPolicy.load(_scoped_path(config, pid, 'automation.local.json'))
+    policy = AutomationPolicy.load(config/'automation.local.json')
     policy.authorize(pid, shop, [], execution=False)
     profile = load_config(config/'model.local.json')
     root = initialize_data(destination)

@@ -122,7 +122,7 @@ class OcrFallbackTests(unittest.TestCase):
             if task!='quality':return classify(client,task,item,context,**kw)
             reviews.append(1);old=client.transport
             def respond(model,evidence,ctx):
-                checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts']}
+                checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed']}
                 bad=(not first_pass and len(reviews)==1 and not primary_error) or second_bad
                 if bad:checks['identity_preserved']=False
                 row = staged_reply(dict(checks=checks), 'quality')
@@ -155,10 +155,10 @@ class OcrFallbackTests(unittest.TestCase):
             result,inputs,reviews,selections=self.scenario(Path(d),primary_error=True)
             self.assertEqual((len(inputs),len(reviews),len(selections)),(1,1,1));self.assertEqual(result['writer'].uploads,1)
 
-    def test_second_failure_stops_without_third_candidate(self):
+    def test_ocr_failure_tries_remaining_local_candidates_without_uploading(self):
         with tempfile.TemporaryDirectory() as d:
             result,inputs,reviews,selections=self.scenario(Path(d),second_bad=True)
-            self.assertEqual((len(inputs),len(reviews),len(selections)),(2,2,1));self.assertEqual(result['writer'].uploads,0)
+            self.assertEqual((len(inputs),len(reviews),len(selections)),(2,4,1));self.assertEqual(result['writer'].uploads,0)
 
     def test_primary_success_never_runs_ocr(self):
         with tempfile.TemporaryDirectory() as d:
@@ -168,7 +168,7 @@ class OcrFallbackTests(unittest.TestCase):
     def test_explicit_opt_out_keeps_identity_rejection(self):
         with tempfile.TemporaryDirectory() as d:
             result,inputs,reviews,selections=self.scenario(Path(d),disable=True)
-            self.assertEqual((len(inputs),len(reviews),len(selections)),(1,1,0));self.assertEqual(result['writer'].uploads,0)
+            self.assertEqual((len(inputs),len(reviews),len(selections)),(1,3,0));self.assertEqual(result['writer'].uploads,0)
 
     def test_rights_failure_never_calls_ocr_or_backend(self):
         with tempfile.TemporaryDirectory() as d:

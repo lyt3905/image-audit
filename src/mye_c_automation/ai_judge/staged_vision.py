@@ -52,12 +52,16 @@ def validate_phase(phase,row):
         from .image_action_decision import region
         from mye_c_automation.watermark_processing.contracts import check_polygon
         marks=row.get('watermarks',row.get('residual_watermarks',[]));ids=set()
+        if any(mark['action']=='REMOVE_TEXT' and (
+            mark['owner'] in {'MANUFACTURER','PRODUCT','PACKAGING','CREATOR'} or
+            mark['kind'] in {'MANUFACTURER_LOGO','PRODUCT_PRINT','PACKAGING_PRINT','MODEL_TEXT',
+                             'CREATOR_CREDIT','NORMAL_PHOTO_TEXT','UNKNOWN_TEXT'}
+        ) for mark in marks):
+            raise ValueError('BUSINESS_VALIDATION_FAILED:PROTECTED_REMOVAL_CONFLICT')
         for mark in marks:
             check_polygon(mark)
             if mark['watermark_id'] in ids:raise ValueError('BUSINESS_VALIDATION_FAILED:DUPLICATE_MARK_ID')
             ids.add(mark['watermark_id'])
-            if mark['action']=='REMOVE_TEXT' and (mark['owner'] in {'MANUFACTURER','PRODUCT','PACKAGING','CREATOR'} or mark['kind'] in {'MANUFACTURER_LOGO','PRODUCT_PRINT','PACKAGING_PRINT','MODEL_TEXT','CREATOR_CREDIT','NORMAL_PHOTO_TEXT','UNKNOWN_TEXT'}):
-                raise ValueError('BUSINESS_VALIDATION_FAILED:PROTECTED_REMOVAL_CONFLICT')
         for p in row.get('preserve_regions',[]):check_polygon(p)
         if phase=='planning' and not any(m['action']=='REMOVE_TEXT' for m in marks):raise ValueError('BUSINESS_VALIDATION_FAILED:NO_REMOVAL_TARGET')
         if phase == 'planning' and 'translucent_text' in row:

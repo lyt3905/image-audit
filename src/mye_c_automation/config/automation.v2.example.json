@@ -6,7 +6,7 @@
     7
   ],
   "pid_allowlist": [],
-  "max_products_per_run": 1,
+  "max_products_per_run": 5,
   "max_site_save_per_job": 1,
   "max_uploads_per_job": 12,
   "max_ai_requests_per_job": 100,

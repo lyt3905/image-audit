@@ -38,6 +38,12 @@ def main(argv=None):
     process.add_argument('url');process.add_argument('--config-dir',type=Path);process.add_argument('--data-root',type=Path)
     process.add_argument('--shop',type=int);process.add_argument('--audit-only',action='store_true')
     process.add_argument('--resume',help='Continue this process Job; never repeat an unknown save')
+    batch=sub.add_parser('process-batch',help='Run product URLs in consecutive groups')
+    batch.add_argument('urls',nargs='*');batch.add_argument('--config-dir',type=Path);batch.add_argument('--data-root',type=Path)
+    batch.add_argument('--stdin',action='store_true',help='Read one product URL per line')
+    batch.add_argument('--shop',type=int);batch.add_argument('--audit-only',action='store_true')
+    ui=sub.add_parser('ui',help='Open the desktop product audit window')
+    ui.add_argument('--config-dir',type=Path);ui.add_argument('--data-root',type=Path)
     snapshot=sub.add_parser('audit-snapshot',help='Re-audit sealed original images through existing V2; no site reads or writes')
     snapshot.add_argument('--source-job',type=Path,required=True)
     snapshot.add_argument('--pid',type=int,required=True);snapshot.add_argument('--shop',type=int,required=True)
@@ -47,12 +53,21 @@ def main(argv=None):
     workflow.add_argument('arguments',nargs=argparse.REMAINDER)
     args=parser.parse_args(argv)
     try:
+        if args.command=='ui':
+            from mye_c_automation.desktop import main as open_window
+            return open_window(args.config_dir,args.data_root)
         if args.command=='audit-snapshot':
             from mye_c_automation.snapshot_audit import audit_snapshot
             result=audit_snapshot(args.source_job,args.pid,args.shop,instruction=args.instruction,config_dir=args.config_dir,data_dir=args.data_root)
         elif args.command=='process':
             from mye_c_automation.one_command import process_product
             result=process_product(args.url,config_dir=args.config_dir,data_dir=args.data_root,shop=args.shop,audit_only=args.audit_only,resume=args.resume)
+        elif args.command=='process-batch':
+            import sys
+            from mye_c_automation.one_command import process_batch
+            if args.stdin and args.urls:raise ValueError('Provide URLs either as arguments or through stdin.')
+            urls=sys.stdin.read().split() if args.stdin else args.urls
+            result=process_batch(urls,config_dir=args.config_dir,data_dir=args.data_root,shop=args.shop,audit_only=args.audit_only)
         elif args.command=='doctor':
             import cv2
             from mye_c_automation.resources import resource_path
@@ -105,8 +120,9 @@ def main(argv=None):
             from mye_c_automation.workflow_runner import main as run
             return run(args.arguments[1:] if args.arguments[:1]==['--'] else args.arguments) or 0
         print(json.dumps(result,ensure_ascii=False))
+        if args.command=='process-batch' and result['halted']:return 3
         if args.command=='process':
-            if result.get('technical_status') in {'APPLY_UNKNOWN','RESERVED','TRANSLATION_PENDING'}:return 3
+            if result.get('technical_status') in {'APPLY_UNKNOWN','RESERVED','TRANSLATION_PENDING','STATUS_TRANSITION_UNVERIFIED'}:return 3
             if result.get('status') in {'ERROR','FAILED'}:return 2
         return 2 if result.get('status')=='NEEDS_CONFIGURATION' else 0
     except (ValueError,OSError) as exc:

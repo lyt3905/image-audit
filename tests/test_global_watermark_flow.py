@@ -57,7 +57,7 @@ class GlobalWatermarkTests(unittest.TestCase):
                     if task!='image_quality_v2':return classify(client,task,item,context,**kwargs)
                     qualities.append(item['sha256']);transport=client.transport
                     def respond(model,evidence,ctx):
-                        flags={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts')}
+                        flags={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')}
                         row=dict(task_type=task,item_id=evidence['id'],confidence=.1,abstain=False,decision='MATCH',evidence_ids=evidence['evidence_ids'],checks=flags)
                         if supplement and (len(qualities)==1 or supplement=='remain'):
                             flags['overlay_removed']=False;row['decision']='MISMATCH'
@@ -111,7 +111,7 @@ class GlobalWatermarkTests(unittest.TestCase):
         _,value,_=global_observation()
         protected=dict(kind='MANUFACTURER_LOGO',owner='MANUFACTURER',confidence=.1,preserve_overlap_risk='LOW',bbox=[0,0,.1,.1])
         value['watermarks'].append(protected);before=copy.deepcopy(value)
-        flags=dict(identity_preserved=True,packaging_preserved=True,protected_print_preserved=True,overlay_removed=False,no_new_artifacts=True)
+        flags=dict(identity_preserved=True,packaging_preserved=True,protected_print_preserved=True,overlay_removed=False)
         row=dict(decision='MISMATCH',abstain=False,checks=flags,residual_watermarks=global_observation()[1]['watermarks'])
         quality=dict(judgement=dict(results=[row]))
         result=residual_observation(value,quality)
@@ -176,7 +176,7 @@ class GlobalWatermarkTests(unittest.TestCase):
     def test_residual_feedback_is_optional_but_invalid_or_contradictory_is_rejected(self):
         from mye_c_automation.ai_judge.schemas import validate_result
         row=dict(task_type='image_quality_v2',item_id='Q',decision='MISMATCH',confidence=.1,abstain=False,evidence_ids=['S'],
-            checks=dict(identity_preserved=True,packaging_preserved=True,protected_print_preserved=True,overlay_removed=False,no_new_artifacts=True))
+            checks=dict(identity_preserved=True,packaging_preserved=True,protected_print_preserved=True,overlay_removed=False))
         self.assertEqual(validate_result(row,'image_quality_v2','Q'),row)
         changed=dict(row,residual_watermarks=[dict(action='DELETE',bbox=[0,0,1,1])])
         with self.assertRaises(ValueError):validate_result(changed,'image_quality_v2','Q')

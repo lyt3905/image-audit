@@ -89,7 +89,7 @@ class OverlapTrialFlowTests(unittest.TestCase):
                 self.assertTrue(any(r['image_id']=='PROTECTED_REGIONS' for r in item['extra_images']))
                 inner.item=item
                 return dict(result=dict(decision='MATCH',abstain=False,
-                    checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts']},residual_watermarks=[],reason='Fixture quality'))
+                    checks={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed']},residual_watermarks=[],reason='Fixture quality'))
         with tempfile.TemporaryDirectory() as d:
             source,_,o=overlap_fixture(d);result=remove_text(source,o,Path(d)/'out',rights='OWNED_OR_LICENSED',lama=self.backend)
             inspector=VisualQualityInspector(Path(d),{'budget':{}},judge=Judge())
@@ -149,7 +149,7 @@ class OverlapTrialFlowTests(unittest.TestCase):
                     if task!='quality':return classify(client,task,item,context,**kw)
                     reviews.append(True);transport=client.transport
                     def response(model,evidence,ctx):
-                        flags={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts']}
+                        flags={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed']}
                         row=dict(task_type=task,item_id=evidence['id'],confidence=.1,abstain=False,decision='MATCH',evidence_ids=item['evidence_ids'],checks=flags)
                         if len(reviews)==1 or stays:
                             flags['overlay_removed']=False;row['decision']='MISMATCH';row['residual_watermarks']=[dict(kind='STORE_WATERMARK',action='REMOVE_TEXT',
@@ -172,7 +172,7 @@ class OverlapTrialFlowTests(unittest.TestCase):
             if task!='quality':return classify(client,task,item,context,**kw)
             transport=client.transport
             def response(model,evidence,ctx):
-                flags={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts']};flags['protected_print_preserved']=False
+                flags={k:True for k in ['identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed']};flags['protected_print_preserved']=False
                 row=dict(task_type=task,item_id=evidence['id'],confidence=.99,abstain=False,decision='MISMATCH',evidence_ids=item['evidence_ids'],checks=flags)
                 return dict(choices=[dict(message=dict(content=json.dumps(staged_reply(row, 'quality'))))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
             client.transport=response

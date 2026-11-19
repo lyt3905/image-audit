@@ -79,7 +79,7 @@ class ProcessWorkflowTests(unittest.TestCase):
             if item['task_type'] == 'image_quality_v2':
                 value = dict(task_type=item['task_type'], item_id=item['id'], decision='MATCH',
                     confidence=0., abstain=False, evidence_ids=item['evidence_ids'],
-                    checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts')})
+                    checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')})
             else:
                 dirty = actions.get(item['sha256']) == 'REMOVE_TEXT'
                 marks = [dict(kind='STORE_WATERMARK', owner='UNKNOWN', overlay_role='ADDED_WATERMARK',
@@ -126,6 +126,103 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertNotIn('fake-key',text);self.assertNotIn('hidden fake reasoning',text)
             self.assertNotIn('VLM_API_KEY',os.environ)
             self.assertTrue(Path(result['report']).is_file())
+
+    def test_preflight_removes_content_aliases_before_model_and_preserves_footer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,preflight=True)
+            state=f['writer'].state
+            first,keep,_=state['images']['main']
+            alias='https://fake/detail-copy';sku_alias='https://fake/sku-copy'
+            f['assets'][alias]=f['assets'][first]
+            with Image.open(io.BytesIO(f['assets'][first])) as original:
+                buffer=io.BytesIO();original.save(buffer,format='PNG',compress_level=0)
+            f['assets'][sku_alias]=buffer.getvalue()
+            self.assertNotEqual(f['assets'][first],f['assets'][sku_alias])
+            state['images']['detail']=[alias,keep]
+            state['images']['sku'].append(alias)
+            state['skus'][0]['imageUrl']=sku_alias
+            body=json.loads(state['descriptionJson'])
+            body[1]['url']=alias;body[-1]['url']=alias
+            state['descriptionJson']=json.dumps(body)
+
+            code,result,output=self.invoke(root,f)
+            self.assertEqual(code,0,output)
+            preflight=Path(result['evidence_directory']).parent/result['main_count_preflight']['job_id']
+            saved=json.loads((preflight/'independent_after.json').read_text(encoding='utf-8'))
+            self.assertEqual(saved['images']['detail'],[keep])
+            self.assertNotIn(alias,saved['images']['sku'])
+            self.assertIsNone(saved['skus'][0]['imageUrl'])
+            self.assertEqual(json.loads(saved['descriptionJson']),[body[0],*body[2:]])
+            self.assertTrue(f['events']);self.assertEqual(f['events'][0],('model',1))
+
+    def test_completed_pending_product_moves_to_editing_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root)
+            f['writer'].state['status']='PENDING'
+            calls=[]
+            def change_status(pid, status):
+                calls.append((pid,status,f['counters']['independent_readbacks']))
+                f['writer'].state['status']=status
+                raise TimeoutError('response lost after applying the change')
+            f['writer'].advance_to_image_generation=change_status
+            code,result,text=self.invoke(root,f)
+            self.assertEqual(code,0,text)
+            self.assertEqual(result['status'],'AUTO_VERIFIED')
+            self.assertEqual(result['product_status_transition']['status'],'VERIFIED')
+            self.assertEqual(f['writer'].state['status'],'EDITING')
+            self.assertEqual(len(calls),1)
+            self.assertEqual(calls[0][:2],(1,'EDITING'))
+            self.assertGreater(calls[0][2],0)
+            self.assertEqual(self.invoke(root,f,'--resume',result['job_id'])[0],0)
+            self.assertEqual(len(calls),1)
+
+    def test_partial_pending_product_stays_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,partial=True)
+            f['writer'].state['status']='PENDING'
+            def unexpected(*args):
+                self.fail('A partial product cannot advance')
+            f['writer'].advance_to_image_generation=unexpected
+            code,result,text=self.invoke(root,f)
+            self.assertEqual(code,0,text)
+            self.assertEqual(result['status'],'PARTIALLY_AUTO_FIXED')
+            self.assertEqual(f['writer'].state['status'],'PENDING')
+
+    def test_clean_pending_product_advances_without_an_image_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root)
+            f['writer'].state['status']='PENDING'
+            f['writer'].state['skus']=[]
+            f['writer'].state['images']['sku']=[]
+            f['actions'].clear()
+            def change_status(pid, status):
+                f['writer'].state['status']=status
+            f['writer'].advance_to_image_generation=change_status
+            code,result,text=self.invoke(root,f)
+            self.assertEqual(code,0,text)
+            self.assertTrue(result['whole_product_clean'],text)
+            self.assertEqual(result['product_status_transition']['status'],'VERIFIED')
+            self.assertEqual(f['writer'].state['status'],'EDITING')
+            self.assertEqual(f['counters']['saves'],0)
+
+    def test_status_write_uncertainty_resumes_with_readback_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root)
+            f['writer'].state['status']='PENDING'
+            calls=[]
+            def change_status(pid, status):
+                calls.append((pid,status))
+                raise TimeoutError('write outcome unknown')
+            f['writer'].advance_to_image_generation=change_status
+            code,result,text=self.invoke(root,f)
+            self.assertEqual(code,3,text)
+            self.assertEqual(result['technical_status'],'STATUS_TRANSITION_UNVERIFIED')
+            f['writer'].state['status']='EDITING'
+            code,resumed,text=self.invoke(root,f,'--resume',result['job_id'])
+            self.assertEqual(code,0,text)
+            self.assertEqual(resumed['product_status_transition']['status'],'VERIFIED')
+            self.assertEqual(calls,[(1,'EDITING')])
+            self.assertEqual(f['counters']['saves'],1)
 
     def test_seven_preflight_precedes_every_model_call(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -201,7 +298,7 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual(f['counters']['model_calls'],before['model_calls'])
             self.assertEqual(result['job_id'],first['job_id'])
 
-    def test_product_override_preserves_global_rights_and_disabled_policy(self):
+    def test_product_override_cannot_enable_disabled_shared_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);f=self.fixture(root);cfg=f['cfg'];local=cfg/'products/1';local.mkdir(parents=True)
             for name in ('automation.local.json','image-options.local.json'):
@@ -209,8 +306,9 @@ class ProcessWorkflowTests(unittest.TestCase):
             p=json.loads((cfg/'automation.local.json').read_text());p['enabled']=False
             (cfg/'automation.local.json').write_text(json.dumps(p));(cfg/'image-options.local.json').write_text('{"rights":"RIGHTS_UNKNOWN"}')
             before={p.name:p.read_bytes() for p in cfg.glob('*.json')}
-            code,result,text=self.invoke(root,f);self.assertEqual(code,0,text)
-            self.assertEqual(result['status'],'AUTO_VERIFIED')
+            code,result,text=self.invoke(root,f);self.assertEqual(code,2,text)
+            self.assertIn('AUTO_APPLY_DISABLED',text)
+            self.assertEqual(f['readers'],[])
             self.assertEqual(before,{p.name:p.read_bytes() for p in cfg.glob('*.json')})
 
     def test_disabled_execution_is_rejected_before_connecting(self):

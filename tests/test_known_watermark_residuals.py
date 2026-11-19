@@ -69,7 +69,7 @@ class KnownResidualTests(unittest.TestCase):
         observation=json.loads((FIX/'5173-main3-observation.json').read_text())['original_observation']
         def response(model,item,context):
             row=dict(task_type='image_quality_v2',item_id=item['id'],decision='MATCH',confidence=.99,abstain=False,
-                evidence_ids=item['evidence_ids'],checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed','no_new_artifacts')},residual_watermarks=[])
+                evidence_ids=item['evidence_ids'],checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')},residual_watermarks=[])
             return dict(choices=[dict(message=dict(content=json.dumps(row)))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);budget=BudgetManager(dict(ai_requests=2,full_resolution_images=20))
