@@ -19,6 +19,7 @@ class MainPreflightTests(unittest.TestCase):
         from mye_c_automation.job_manager import JobManager
         from mye_c_automation.execution_ledger import ExecutionLedger
         from mye_c_automation.product_state import canonical_state_hash
+        from PIL import Image
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);urls=['https://fake/'+str(n) for n in range(7)]
             original=dict(id=1,images=dict(main=urls,detail=urls[:2],sku=urls[:1],ai=[],scene=[],gallery=[],attachList=[]),
@@ -39,9 +40,11 @@ class MainPreflightTests(unittest.TestCase):
                 def account_fingerprint(self):return 'a'*64
                 def current_shop(self):return 7
             ledger=ExecutionLedger(root/'execution.sqlite')
+            def download(url,path):
+                Image.new('RGB',(12,12),(int(url.rsplit('/',1)[-1]),0,0)).save(path,format='PNG')
             try:
                 manager=JobManager(root/'jobs')
-                result=run_main_count_preflight(manager,1,7,policy(),writer,lambda:Independent(),execution_ledger=ledger)
+                result=run_main_count_preflight(manager,1,7,policy(),writer,lambda:Independent(),execution_ledger=ledger,downloader=download)
                 self.assertEqual(result['status'],'AUTO_VERIFIED')
                 self.assertEqual(result['model_requests'],0)
                 self.assertEqual(events,['save','independent_readback'])

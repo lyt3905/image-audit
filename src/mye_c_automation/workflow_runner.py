@@ -70,13 +70,13 @@ def prepare_partial_followup(source_directory,verification_directory,reader):
     return proof
 
 
-def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_factory,*,execution_ledger=None,on_job_created=None):
+def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_factory,*,execution_ledger=None,on_job_created=None,downloader=None):
     """Remove the first main image and matching references before AI review."""
     if policy.config.get('trim_seven_main_before_audit') is not True:return {'status':'NOT_NEEDED','model_requests':0}
     from mye_c_automation.account_coordination import account_lock
     from mye_c_automation.execution_ledger import ExecutionLedger,operation_digest
     from mye_c_automation.executor.local import LocalExecutor
-    from mye_c_automation.main_preprocessing import can_remove_first_main
+    from mye_c_automation.main_preprocessing import can_remove_first_main,collect_reference_content
     from mye_c_automation.plan_compiler import compile_main_count_preflight
     from copy import deepcopy
     policy.authorize(pid,shop,[],execution=True)
@@ -91,7 +91,21 @@ def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_f
         root=manager.directory(job['job_id'])
         if on_job_created is not None:on_job_created(job)
         atomic_json(root/'audit_account.json',{'account_fingerprint':account,'status':'VERIFIED'})
-        plan,compiled=compile_main_count_preflight(root,job,product,policy)
+        config_dir=policy.path.parent if hasattr(policy,'path') else None
+        content=collect_reference_content(root,product,downloader=downloader,config_dir=config_dir)
+        source=product['images']['main'][0]
+        matches=content['matched_sha256']
+        if source not in matches or not can_remove_first_main(product,matches):
+            unread_source=source not in matches
+            result=dict(status='REVIEW_REQUIRED' if unread_source else 'NOT_NEEDED',
+                reason='FIRST_MAIN_UNREADABLE' if unread_source else 'NO_DISTINCT_MAIN_REMAINS',
+                phase='main_count_preflight',job_id=job['job_id'],pid=pid,shop=shop,
+                model_requests=0,site_save_calls=0,upload_calls=0,
+                unread_reference_urls=content['unread_urls'],evidence_directory=str(root))
+            atomic_json(root/'main_preflight_result.json',result)
+            manager.finish_automatic(job['job_id'],'DEFERRED')
+            return result
+        plan,compiled=compile_main_count_preflight(root,job,product,policy,content=content)
         manager.transition(job['job_id'],'NEEDS_REVIEW');manager.automatic_plan_ready(job['job_id'],compiled)
         live_dry_run(manager,job['job_id'],writer)
         ledger=execution_ledger or ExecutionLedger();owned=execution_ledger is None
@@ -112,7 +126,8 @@ def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_f
             if not ok:raise ValueError('MAIN_PREFLIGHT_INDEPENDENT_READBACK_MISMATCH')
             ledger.finish(account,shop,pid,job['job_id'],'AUTO_VERIFIED');manager.finish_automatic(job['job_id'],'AUTO_VERIFIED')
             return dict(status='AUTO_VERIFIED',job_id=job['job_id'],model_requests=0,site_save_calls=1,upload_calls=0,
-                main_count_before=len(product['images']['main']),main_count_after=len(after['images']['main']),removed_url=product['images']['main'][0])
+                main_count_before=len(product['images']['main']),main_count_after=len(after['images']['main']),removed_url=source,
+                removed_reference_urls=list(matches),unread_reference_urls=content['unread_urls'])
         except Exception:
             state=ledger.state(account,shop,pid,job['job_id'])
             if state=='RESERVED':ledger.prewrite_failed(account,shop,pid,job['job_id'])
@@ -131,6 +146,9 @@ def resume_main_count_preflight(manager,job_id,reader):
     job=manager.load(job_id);root=manager.directory(job_id)
     if reader.account_fingerprint()!=job['account_fingerprint'] or str(reader.current_shop())!=str(job['shop_id']):raise ValueError('INDEPENDENT_CONTEXT_MISMATCH')
     with account_lock(job['account_fingerprint']):
+        skipped=root/'main_preflight_result.json'
+        if skipped.exists():
+            return json.loads(skipped.read_text(encoding='utf-8'))
         plan=json.loads((root/'plan.v2.json').read_text(encoding='utf-8'))
         result=LocalExecutor(reader,root).recover_readback(plan)
         if result['write_outcome']!='MATCHED':return result
@@ -145,6 +163,8 @@ def resume_main_count_preflight(manager,job_id,reader):
         manager.finish_automatic(job_id,'AUTO_VERIFIED')
         proof=json.loads((root/'main_count_user_rule.json').read_text(encoding='utf-8'))
         result.update(status='AUTO_VERIFIED',job_id=job_id,model_requests=0,main_count_before=proof['before_count'],main_count_after=proof['after_count'],removed_url=proof['removed_url'])
+        if 'content' in proof:
+            result.update(removed_reference_urls=proof['recipe']['reference_urls'],unread_reference_urls=proof['content']['unread_urls'])
         atomic_json(root/'preflight_recovery_verification.json',result)
         return result
 
@@ -648,6 +668,7 @@ def main(argv=None):
                 if args.image_workflow=='v2' and args.mode=='auto_apply' and policy.config.get('trim_seven_main_before_audit') is True:
                     from mye_c_automation.site_client import ReadOnlySiteClient
                     preflight=run_main_count_preflight(manager,pid,shop,policy,writer,lambda:ReadOnlySiteClient(config))
+                    if preflight['status']=='REVIEW_REQUIRED':return preflight
                     # Each stage has its own one-save writer and fresh Job.
                     writer=SiteWriteClient(transport)
                 image_options=load_image_options(args.image_options) if args.image_options else None

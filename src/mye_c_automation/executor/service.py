@@ -160,10 +160,10 @@ class ExecutorService:
         atomic_json(self.root/'save_attempt.json',{'site_save_calls':1,'state':'APPLY_UNKNOWN','expected_state_sha256':canonical_state_hash(desired)})
         scope={}
         if post.get('main_reference_cleanup'):
-            from mye_c_automation.description_images import body_image_nodes
-            target=post['main_reference_cleanup']['removed_url']
-            if any(r['url']==target for r in body_image_nodes(before.get('descriptionJson'))):
-                scope['description_image_deletions']=[target]
+            from mye_c_automation.main_preprocessing import description_deletions
+            deleted=description_deletions(before,post['main_reference_cleanup'])
+            if deleted:
+                scope['description_image_deletions']=deleted
         if post.get('content_groups'):
             from mye_c_automation.image_content_plan import save_scope
             deleted,replaced=save_scope(before,plan,desired)

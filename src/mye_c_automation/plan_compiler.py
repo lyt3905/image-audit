@@ -79,18 +79,22 @@ def compile_reviewed_sku_plan(directory,job,product,policy,source_directory,*,fe
     return plan,compiled
 
 
-def compile_main_count_preflight(directory,job,product,policy):
+def compile_main_count_preflight(directory,job,product,policy,*,content=None):
     """Compile the first-main rule without an AI judgement."""
     from mye_c_automation.final_state import pre_apply_validate
     if policy.config.get('trim_seven_main_before_audit') is not True:raise ValueError('MAIN_PREFLIGHT_NOT_AUTHORIZED')
     policy.authorize(job['pid'],job['shop_id'],['DELETE'],execution=True)
-    from mye_c_automation.main_preprocessing import recipe,transformed,FIELD
-    cleanup=recipe(product);images=transformed(product,cleanup)['images'];removed=cleanup['removed_url'];root=Path(directory)
+    from mye_c_automation.main_preprocessing import recipe,transformed,FIELD,_evidence_image
+    cleanup=recipe(product,content);images=transformed(product,cleanup)['images'];removed=cleanup['removed_url'];root=Path(directory)
     proof=dict(rule='USER_DELETE_FIRST_MAIN_BEFORE_AUDIT',source='EXPLICIT_USER_POLICY',removed_pool='main',removed_index=0,
         removed_url=removed,before_count=cleanup['before_count'],after_count=cleanup['after_count'],state_sha256=canonical_state_hash(product),
         policy_sha256=policy.sha256,model_requests=0,recipe=cleanup,scope='matching main/detail/body/SKU URL references only')
+    image_evidence=[]
+    if content is not None:
+        proof.update(content=content,scope='matching main/detail/body/SKU content references only')
+        image_evidence=[dict(path=_evidence_image(digest),sha256=digest) for digest in sorted(set(content['matched_sha256'].values()))]
     atomic_json(root/'main_count_user_rule.json',proof);atomic_json(root/'audit_product.json',product)
-    refs=[dict(path=name,sha256=hashlib.sha256((root/name).read_bytes()).hexdigest()) for name in ('main_count_user_rule.json','audit_product.json')]
+    refs=[dict(path=name,sha256=hashlib.sha256((root/name).read_bytes()).hexdigest()) for name in ('main_count_user_rule.json','audit_product.json')]+image_evidence
     plan=dict(schema='token-opt-plan/v3',job_id=job['job_id'],pid=job['pid'],shop=job['shop_id'],
         workflow_version=job['workflow_version'],policy_version=job['policy_version'],
         precondition=dict(state_sha256=canonical_state_hash(product),account_fingerprint=job['account_fingerprint']),

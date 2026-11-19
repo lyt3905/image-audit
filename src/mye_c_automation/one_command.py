@@ -159,6 +159,7 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
                         if journal.get('state') in {'APPLY_UNKNOWN','STRUCTURE_CHECKED'}:
                             return dict(status='APPLY_UNKNOWN',technical_status='APPLY_UNKNOWN',phase='main_count_preflight',job_id=preflight_job['job_id'],pid=pid,shop=shop,retry_save_allowed=False,evidence_directory=str(path))
                     raise
+                if preflight['status']=='REVIEW_REQUIRED':return preflight
             limits=dict(ai_requests=policy.config['max_ai_requests_per_job'],full_resolution_images=10000,site_save=1)
             job=manager.create(pid,shop,limits,mode=mode,image_workflow='v2',image_options=options,model_config=profile,
                 model_budget=dict(mode='RECORD_ONLY',usage_source='GATEWAY_REPORTED_UNVERIFIED'))

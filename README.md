@@ -8,7 +8,7 @@
 
 0.2.35 默认优先复用旧成功方案的重复字形匹配与有限印刷重建；保留实际候选质量复核。见 [默认精细字形去水印](docs/default-precise-watermarks.md)。
 
-默认正式流程先删除原首图及其同 URL 商品图片引用，独立回读确认后再启动 DeepSeek 审核。删除后须至少保留一张主图。见 [完整工作流](docs/current-workflow.md)。
+默认正式流程先按图片内容识别原首图的各处引用，同步删除后独立回读，再启动 DeepSeek 审核。删除后须至少保留一张主图。见 [完整工作流](docs/current-workflow.md)。
 
 # MyE-C Automation
 

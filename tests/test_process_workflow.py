@@ -127,6 +127,34 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertNotIn('VLM_API_KEY',os.environ)
             self.assertTrue(Path(result['report']).is_file())
 
+    def test_preflight_removes_content_aliases_before_model_and_preserves_footer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,preflight=True)
+            state=f['writer'].state
+            first,keep,_=state['images']['main']
+            alias='https://fake/detail-copy';sku_alias='https://fake/sku-copy'
+            f['assets'][alias]=f['assets'][first]
+            with Image.open(io.BytesIO(f['assets'][first])) as original:
+                buffer=io.BytesIO();original.save(buffer,format='PNG',compress_level=0)
+            f['assets'][sku_alias]=buffer.getvalue()
+            self.assertNotEqual(f['assets'][first],f['assets'][sku_alias])
+            state['images']['detail']=[alias,keep]
+            state['images']['sku'].append(alias)
+            state['skus'][0]['imageUrl']=sku_alias
+            body=json.loads(state['descriptionJson'])
+            body[1]['url']=alias;body[-1]['url']=alias
+            state['descriptionJson']=json.dumps(body)
+
+            code,result,output=self.invoke(root,f)
+            self.assertEqual(code,0,output)
+            preflight=Path(result['evidence_directory']).parent/result['main_count_preflight']['job_id']
+            saved=json.loads((preflight/'independent_after.json').read_text(encoding='utf-8'))
+            self.assertEqual(saved['images']['detail'],[keep])
+            self.assertNotIn(alias,saved['images']['sku'])
+            self.assertIsNone(saved['skus'][0]['imageUrl'])
+            self.assertEqual(json.loads(saved['descriptionJson']),[body[0],*body[2:]])
+            self.assertTrue(f['events']);self.assertEqual(f['events'][0],('model',1))
+
     def test_seven_preflight_precedes_every_model_call(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);f=self.fixture(root,seven=True);code,result,text=self.invoke(root,f)

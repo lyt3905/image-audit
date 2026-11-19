@@ -16,13 +16,17 @@ def fixture(count):
 
 
 class DefaultProductFlowTests(unittest.TestCase):
-    def run_preflight(self,root,count,*,product=None,unknown=False):
+    def run_preflight(self,root,count,*,product=None,unknown=False,downloader=None):
         from test_seven_main_promo import policy
         from mye_c_automation.workflow_runner import run_main_count_preflight
         from mye_c_automation.job_manager import JobManager
         from mye_c_automation.execution_ledger import ExecutionLedger
         from mye_c_automation.product_state import canonical_state_hash
         original=copy.deepcopy(product or fixture(count));events=[]
+        if downloader is None:
+            from PIL import Image
+            def downloader(url,path):
+                Image.new('RGB',(12,12),(int(url.rsplit('/',1)[-1]),0,0)).save(path,format='PNG')
         class Writer:
             def __init__(self):self.value=copy.deepcopy(original);self.saves=0
             def product(self,pid):return copy.deepcopy(self.value)
@@ -40,7 +44,7 @@ class DefaultProductFlowTests(unittest.TestCase):
             def account_fingerprint(self):return 'a'*64
             def current_shop(self):return 7
         manager=JobManager(Path(root)/'jobs');ledger=ExecutionLedger(Path(root)/'ledger.sqlite')
-        try:result=run_main_count_preflight(manager,1,7,policy(),writer,Reader,execution_ledger=ledger)
+        try:result=run_main_count_preflight(manager,1,7,policy(),writer,Reader,execution_ledger=ledger,downloader=downloader)
         finally:ledger.close()
         return result,writer,events,original,manager
 
@@ -67,6 +71,27 @@ class DefaultProductFlowTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 result,writer,_,before,_=self.run_preflight(d,1,product=product)
                 self.assertEqual(result['status'],'NOT_NEEDED');self.assertEqual(writer.saves,0);self.assertEqual(writer.value,before)
+
+    def test_same_content_at_every_main_url_does_not_trigger_a_save(self):
+        from PIL import Image
+        def download(url,path):
+            Image.new('RGB',(12,12),(50,0,0)).save(path,format='PNG')
+        with tempfile.TemporaryDirectory() as d:
+            result,writer,_,before,_=self.run_preflight(d,2,downloader=download)
+            self.assertEqual(result['status'],'NOT_NEEDED');self.assertEqual(result['reason'],'NO_DISTINCT_MAIN_REMAINS')
+            self.assertEqual(writer.saves,0);self.assertEqual(writer.value,before)
+
+    def test_unreadable_first_image_defers_without_saving(self):
+        from PIL import Image
+        def download(url,path):
+            if url.endswith('/0'):
+                raise FileNotFoundError(url)
+            Image.new('RGB',(12,12),(50,0,0)).save(path,format='PNG')
+        with tempfile.TemporaryDirectory() as d:
+            result,writer,_,before,_=self.run_preflight(d,2,downloader=download)
+            self.assertEqual(result['status'],'REVIEW_REQUIRED')
+            self.assertEqual(result['unread_reference_urls'],[before['images']['main'][0]])
+            self.assertEqual(writer.saves,0);self.assertEqual(writer.value,before)
 
     def test_matching_only_detail_and_sku_pools_can_become_empty_without_deleting_sku(self):
         with tempfile.TemporaryDirectory() as d:

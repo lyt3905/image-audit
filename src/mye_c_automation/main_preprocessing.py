@@ -1,9 +1,80 @@
-"""Bounded first-main reference deletion; pure transforms, no model/site I/O."""
+"""Bounded first-main reference deletion and local image evidence."""
 from copy import deepcopy
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 import json
 
 FIELD='main_reference_cleanup'
+CONTENT_RECIPE='main-reference-cleanup/v2'
+IMAGE_POOLS=('main','detail','sku')
+SKU_IMAGE_FIELDS=('skuImageUrl','imageUrl','image')
+
+
+def _reference_urls(product):
+    from mye_c_automation.description_images import body_image_nodes
+    images=product.get('images') or {}
+    urls=[url for pool in IMAGE_POOLS for url in images.get(pool) or []]
+    urls.extend(sku.get(field) for sku in product.get('skus') or [] for field in SKU_IMAGE_FIELDS)
+    urls.extend(row['url'] for row in body_image_nodes(product.get('descriptionJson')))
+    return list(dict.fromkeys(url for url in urls if isinstance(url,str) and url))
+
+
+def _image_fingerprints(data, cache):
+    from PIL import Image, ImageOps
+    digest=sha256(data).hexdigest()
+    if digest not in cache:
+        with Image.open(BytesIO(data)) as image:
+            if getattr(image,'n_frames',1)>1:
+                image.verify()
+                cache[digest]=None
+            else:
+                frame=ImageOps.exif_transpose(image).convert('RGBA')
+                cache[digest]=(frame.size,sha256(frame.tobytes()).hexdigest())
+    return digest,cache[digest]
+
+
+def _same_image(first, other):
+    return first[0]==other[0] or (first[1] is not None and first[1]==other[1])
+
+
+def _evidence_image(digest):
+    return 'main_reference_images/'+digest+'.bin'
+
+
+def collect_reference_content(directory, product, *, downloader=None, config_dir=None):
+    """Snapshot byte-identical or pixel-identical references before the first save."""
+    from PIL import Image
+    from mye_c_automation.download_manager import download_unique,load_download_options
+    root=Path(directory)
+    urls=_reference_urls(product)
+    source=product['images']['main'][0]
+    cache=root.parent/'image-download-cache' if downloader is None else root/'image_downloads'
+    downloads=download_unique(urls,cache,downloader=downloader,workers=4,**load_download_options(config_dir))
+    content={};unread=[];matches={};fingerprints={}
+    for url in urls:
+        try:
+            path=downloads[url].get('path')
+            if path is None:
+                unread.append(url)
+                continue
+            content[url]=_image_fingerprints(path.read_bytes(),fingerprints)
+        except (OSError,ValueError,Image.DecompressionBombError):
+            unread.append(url)
+    if source in content:
+        for url,fingerprint in content.items():
+            if not _same_image(content[source],fingerprint):
+                continue
+            digest=fingerprint[0]
+            target=root/_evidence_image(digest)
+            target.parent.mkdir(parents=True,exist_ok=True)
+            if not target.exists():
+                data=downloads[url]['path'].read_bytes()
+                if sha256(data).hexdigest()!=digest:
+                    raise ValueError('MAIN_REFERENCE_SOURCE_IMAGE_CHANGED')
+                target.write_bytes(data)
+            matches[url]=digest
+    return dict(matched_sha256=matches,unread_urls=unread)
 
 
 def validate_receipt(value):
@@ -43,6 +114,8 @@ def verify_receipt(directory,plan):
             recovery.get('job_id')==value['job_id'] and recovery.get('retry_save_allowed') is False)
         observed=read('recovery_after.json')
     before=json.loads((root/'audit_product.json').read_text(encoding='utf-8'))
+    if proof['recipe']['schema']==CONTENT_RECIPE:
+        verify_evidence(prior,read('plan.v2.json'))
     derived=transformed(source,proof['recipe'])
     expected_after.pop('updatedAt',None);observed.pop('updatedAt',None);current=deepcopy(before);current.pop('updatedAt',None);derived.pop('updatedAt',None)
     if (job['pid']!=plan['pid'] or job['shop_id']!=plan['shop'] or
@@ -56,41 +129,67 @@ def verify_receipt(directory,plan):
 
 
 def validate_recipe(value):
-    if (not isinstance(value,dict) or set(value)!={'schema','removed_url','before_count','after_count'} or
-        value.get('schema')!='main-reference-cleanup/v1' or not isinstance(value.get('removed_url'),str) or
+    keys={'schema','removed_url','before_count','after_count'}
+    if isinstance(value,dict) and value.get('schema')==CONTENT_RECIPE:
+        keys.add('reference_urls')
+    if (not isinstance(value,dict) or set(value)!=keys or
+        value.get('schema') not in {'main-reference-cleanup/v1',CONTENT_RECIPE} or not isinstance(value.get('removed_url'),str) or
         not value['removed_url'] or type(value.get('before_count')) is not int or value['before_count']<=1 or
         type(value.get('after_count')) is not int or not 0<value['after_count']<value['before_count']):
         raise ValueError('INVALID_MAIN_REFERENCE_CLEANUP')
+    if value['schema']==CONTENT_RECIPE:
+        urls=value['reference_urls']
+        if (not isinstance(urls,list) or any(not isinstance(url,str) or not url for url in urls) or
+            len(set(urls))!=len(urls) or value['removed_url'] not in urls):
+            raise ValueError('INVALID_MAIN_REFERENCE_URLS')
     return value
 
 
-def can_remove_first_main(before):
+def can_remove_first_main(before, matched_urls=None):
     urls=(before.get('images') or {}).get('main') or []
-    return any(url!=urls[0] for url in urls[1:])
+    if not urls:
+        return False
+    targets=matched_urls if matched_urls is not None else {urls[0]}
+    return any(url not in targets for url in urls[1:])
 
 
-def recipe(before):
+def recipe(before, content=None):
     urls=(before.get('images') or {}).get('main') or []
-    if not can_remove_first_main(before):raise ValueError('MAIN_PREFLIGHT_REQUIRES_REMAINING_MAIN')
-    return validate_recipe(dict(schema='main-reference-cleanup/v1',removed_url=urls[0],
-        before_count=len(urls),after_count=sum(u!=urls[0] for u in urls)))
+    matches=content['matched_sha256'] if content is not None else None
+    if not can_remove_first_main(before,matches):raise ValueError('MAIN_PREFLIGHT_REQUIRES_REMAINING_MAIN')
+    targets=matches if matches is not None else {urls[0]}
+    cleanup=dict(schema='main-reference-cleanup/v1',removed_url=urls[0],before_count=len(urls),
+        after_count=sum(url not in targets for url in urls))
+    if matches is not None:
+        cleanup.update(schema=CONTENT_RECIPE,reference_urls=list(matches))
+    return validate_recipe(cleanup)
+
+
+def description_deletions(before,value):
+    from mye_c_automation.description_images import body_image_nodes
+    targets=set(value.get('reference_urls',[value['removed_url']]))
+    return list(dict.fromkeys(row['url'] for row in body_image_nodes(before.get('descriptionJson')) if row['url'] in targets))
 
 
 def transformed(before,value):
-    from mye_c_automation.description_images import body_image_nodes,delete_body_images
+    from mye_c_automation.description_images import delete_body_images
     validate_recipe(value)
     urls=(before.get('images') or {}).get('main') or []
     if len(urls)!=value['before_count'] or not urls or urls[0]!=value['removed_url']:
         raise ValueError('MAIN_REFERENCE_SOURCE_MISMATCH')
-    result=deepcopy(before);target=value['removed_url']
-    for pool in ('main','detail','sku'):
-        if pool in result['images']:result['images'][pool]=[u for u in result['images'][pool] if u!=target]
+    targets=set(value.get('reference_urls',[value['removed_url']]))
+    if value['schema']==CONTENT_RECIPE and not targets.issubset(_reference_urls(before)):
+        raise ValueError('MAIN_REFERENCE_SOURCE_MISMATCH')
+    result=deepcopy(before)
+    for pool in IMAGE_POOLS:
+        if pool in result['images']:result['images'][pool]=[url for url in result['images'][pool] if url not in targets]
     if len(result['images']['main'])!=value['after_count']:raise ValueError('MAIN_REFERENCE_COUNT_MISMATCH')
     for sku in result.get('skus') or []:
-        for field in ('skuImageUrl','imageUrl','image'):
-            if sku.get(field)==target:sku[field]=None
-    if any(row['url']==target for row in body_image_nodes(before.get('descriptionJson'))):
-        result['descriptionJson']=delete_body_images(before['descriptionJson'],[target])
+        for field in SKU_IMAGE_FIELDS:
+            if sku.get(field) in targets:sku[field]=None
+    deleted=description_deletions(before,value)
+    if deleted:
+        result['descriptionJson']=delete_body_images(before['descriptionJson'],deleted)
     return result
 
 
@@ -116,8 +215,27 @@ def verify_evidence(directory,plan):
     from mye_c_automation.product_state import canonical_state_hash
     root=Path(directory);before=json.loads((root/'audit_product.json').read_text(encoding='utf-8'))
     proof=json.loads((root/'main_count_user_rule.json').read_text(encoding='utf-8'))
-    if (proof.get('recipe')!=(plan.get('post_actions') or {}).get(FIELD) or
+    cleanup=plan['post_actions'][FIELD]
+    if (proof.get('recipe')!=cleanup or
         proof.get('state_sha256')!=canonical_state_hash(before) or
         proof.get('policy_sha256')!=plan.get('automation',{}).get('policy_sha256')):
         raise ValueError('MAIN_REFERENCE_EVIDENCE_MISMATCH')
+    if cleanup['schema']==CONTENT_RECIPE:
+        refs={row['path']:row['sha256'] for row in plan['evidence_refs']}
+        matches=proof['content']['matched_sha256']
+        if (set(matches)!=set(cleanup['reference_urls']) or
+            refs.get('main_count_user_rule.json')!=sha256((root/'main_count_user_rule.json').read_bytes()).hexdigest()):
+            raise ValueError('MAIN_REFERENCE_EVIDENCE_MISMATCH')
+        fingerprints={};verified={}
+        for digest in set(matches.values()):
+            name=_evidence_image(digest);path=(root/name).resolve()
+            if refs.get(name)!=digest or not path.is_relative_to(root.resolve()):
+                raise ValueError('MAIN_REFERENCE_IMAGE_UNBOUND')
+            evidence=_image_fingerprints(path.read_bytes(),fingerprints)
+            if evidence[0]!=digest:
+                raise ValueError('MAIN_REFERENCE_SOURCE_IMAGE_CHANGED')
+            verified[digest]=evidence
+        first=verified[matches[cleanup['removed_url']]]
+        if any(not _same_image(first,evidence) for evidence in verified.values()):
+            raise ValueError('MAIN_REFERENCE_CONTENT_MISMATCH')
     expected(before,plan)
