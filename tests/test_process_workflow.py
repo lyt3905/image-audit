@@ -70,7 +70,13 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual(request.get_header('Authorization'), 'Bearer fake-key-do-not-print')
             body = json.loads(request.data)
             self.assertEqual(body['model'], 'deepseek-v4.1-flash')
-            text = body['messages'][0]['content'][0]['text']
+            content = body['messages'][0]['content']
+            if isinstance(content, str):
+                self.assertEqual(content, resource_path('prompts/title_rewrite.deepseek.md').read_text(encoding='utf-8'))
+                value = dict(titleEn='Hot Sale Synthetic Toy Action Figures Collection Gifts', warnings=[])
+                return io.BytesIO(json.dumps(dict(choices=[dict(finish_reason='stop',
+                    message=dict(content=json.dumps(value)))])).encode())
+            text = content[0]['text']
             payload = json.loads(text[text.rfind('{"item":'):])
             item = payload['item']
             item.setdefault('task_type', 'image_action_decision')
@@ -124,7 +130,7 @@ class ProcessWorkflowTests(unittest.TestCase):
                 code=main(['process',url,'--config-dir',str(f['cfg']),'--data-root',str(root/'runtime'),*extra])
         return code,json.loads(output.getvalue()),output.getvalue()
 
-    def test_scheduled_partial_preserves_unreviewed_images_and_only_saves_verified_repair(self):
+    def test_scheduled_partial_saves_verified_repair_and_title_without_advancing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);f=self.fixture(root,partial=True)
             state=f['writer'].state
@@ -139,7 +145,9 @@ class ProcessWorkflowTests(unittest.TestCase):
             _,result,text=self.invoke(root,f,scheduled=True)
             self.assertEqual(result['status'],'PARTIALLY_AUTO_FIXED',text)
             self.assertEqual(state['status'],'PENDING')
-            self.assertEqual(state['titleEn'],before['titleEn'])
+            self.assertEqual(state['titleEn'],'Hot Sale Synthetic Toy Action Figures Collection Gifts')
+            self.assertTrue(result['title']['applied'])
+            self.assertTrue(result['independent_verification']['title_exact'])
             self.assertEqual(state['images']['main'],['https://fake/upload/1',*before['images']['main'][1:]])
             self.assertEqual(state['images']['detail'],['https://fake/upload/1',*before['images']['detail'][1:]])
             self.assertEqual(state['skus'],before['skus'])

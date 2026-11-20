@@ -74,6 +74,8 @@
 
 定时入口按现有删除权限执行 DeepSeek 的 `DELETE` 结论。删除前校验实际引用、图片列表和 SKU 关联，保存后回读确认。厂家宣传图上的型号、功能和配件说明按产品内容保留。
 
+定时审核按 `TITLE_REWRITE` 配置执行英文标题改写。校验通过的新标题与已通过的图片整改一起保存并回读核验。标题生成失败时保留原题，已通过的图片整改仍可保存。
+
 账本保存在数据目录的 `ledger/scheduled-image-audit.json`，每轮结果在 `logs/scheduled-image-audit-*.json`。如果保存结果不明确，下一轮优先用原 Job 回读确认，避免重复提交。已明确完成的部分整改不会在每次轮询时重新审核。
 
 每轮结束后更新 `reports/scheduled-review.md`，记录待复核商品、原因和对应的审核报告。浏览器可打开 `reports/scheduled-review.html`，查看原图、DeepSeek 审核意见及去水印候选图的并排对照。可运行 `run.cmd scheduled-audit --review-report-only` 根据本地账本重建清单。

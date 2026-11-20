@@ -424,9 +424,8 @@ def prepare(directory,job,policy,gate):
     for row in candidates:
         if row['action']=='DELETE' and row['source'].get('original_sha256',row['source']['sha256']) in blocked_hashes:
             row.update(action='WEB_DEFER',reason_codes=['CONTENT_GROUP_PARTIALLY_DEFERRED'])
-    if not scheduled:
-        from mye_c_automation.title_generation import prepare_title
-        candidates.extend(prepare_title(root,job,policy,judge=getattr(inspector,'judge',None)))
+    from mye_c_automation.title_generation import prepare_title
+    candidates.extend(prepare_title(root,job,policy,judge=getattr(inspector,'judge',None)))
     proofs=[deepcopy(row) for row in candidates if row.get('v2_contract') and row['action'] not in {'KEEP','WEB_DEFER'}]
     atomic_json(root/'v2_quality.json',{'items':quality})
     atomic_json(root/'v2_action_proofs.json',{'source_product_sha256':canonical_state_hash(product),'candidates':proofs})

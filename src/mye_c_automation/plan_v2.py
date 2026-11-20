@@ -137,9 +137,9 @@ def validate_plan(plan):
             raise ValueError('invalid references')
         for ref in plan[key]:
             _reference(ref)
-    if is_scheduled_image_plan(plan) and (not automatic or set(desired)-{'images'} or
+    if is_scheduled_image_plan(plan) and (not automatic or set(desired)-{'images','titleEn'} or
             set(post)-{'uploads','url_replacements','preserve_reference_urls','content_groups','sku_assignments','sku_row_assignments','target_positions'} or
-            set(plan['automation']['actions'])-{'REMOVE_TEXT','REPLACE_TWIN','AI_REGENERATE','SKU_ASSIGN','DELETE'}):
+            set(plan['automation']['actions'])-{'REMOVE_TEXT','REPLACE_TWIN','AI_REGENERATE','SKU_ASSIGN','DELETE','TITLE_REWRITE'}):
         raise ValueError('SCHEDULE_IMAGE_REPLACEMENT_SCOPE_ONLY')
     return deepcopy(plan)
 
