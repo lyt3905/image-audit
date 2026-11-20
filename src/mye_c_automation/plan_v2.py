@@ -138,8 +138,8 @@ def validate_plan(plan):
         for ref in plan[key]:
             _reference(ref)
     if is_scheduled_image_plan(plan) and (not automatic or set(desired)-{'images'} or
-            set(post)-{'uploads','url_replacements','preserve_reference_urls','content_groups'} or
-            set(plan['automation']['actions'])-{'REMOVE_TEXT','REPLACE_TWIN','AI_REGENERATE'}):
+            set(post)-{'uploads','url_replacements','preserve_reference_urls','content_groups','sku_assignments','sku_row_assignments'} or
+            set(plan['automation']['actions'])-{'REMOVE_TEXT','REPLACE_TWIN','AI_REGENERATE','SKU_ASSIGN'}):
         raise ValueError('SCHEDULE_IMAGE_REPLACEMENT_SCOPE_ONLY')
     return deepcopy(plan)
 

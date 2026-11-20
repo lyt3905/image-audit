@@ -254,12 +254,14 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
         if execution:
             from mye_c_automation.account_coordination import account_lock
             product_scope.enter_context(account_lock(('product',account,shop,pid)))
+        preflight=None
         if resume and (job.get('account_fingerprint') not in (None,account) or job['shop_id']!=shop):
             raise ValueError('RESUME_ACCOUNT_MISMATCH')
         if scheduled_account is not None and resume and recorded is None:
             if _restart_interrupted_scheduled_job(work,job,account):
                 _progress(work, f'商品 {pid} · 上一次任务在写入前中断，将重新审核。')
                 manager.finish_automatic(resume,'PREWRITE_FAILED')
+                preflight=invocation.get('main_count_preflight')
                 resume=None
         if scheduled_account is not None and not resume:
             current_product=reader.product(pid)
@@ -278,10 +280,9 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
                             technical_status=result['status'] if verified else 'STATUS_TRANSITION_UNVERIFIED')
                 _progress(work,f"商品 {pid} · "+('已确认进入待生图。' if verified else '待生图状态尚未确认，请查看任务结果。'))
             return _summary(work,current_job,result,preflight)
-        preflight=None
         if resume and preflight_resume:
-            preflight=resume_main_count_preflight(manager,resume,independent())
-            if preflight['status']!='AUTO_VERIFIED':
+            preflight=resume_main_count_preflight(manager,resume,independent(),scheduled=scheduled_account is not None)
+            if preflight['status'] not in {'AUTO_VERIFIED','NOT_NEEDED'}:
                 return dict(preflight,phase='main_count_preflight',job_id=resume)
             resume=None
         if resume:
@@ -294,22 +295,24 @@ def process_product(url,*,config_dir=None,data_dir=None,shop=None,audit_only=Fal
                 result=resume_verification(manager,resume,reader,independent_reader_factory=independent)
                 return finish(result,invocation.get('main_count_preflight'))
         else:
-            if execution and preflight is None and scheduled_account is None:
+            if execution and preflight is None:
                 preflight_job=None
                 def created(value):
                     nonlocal preflight_job
                     preflight_job=value
-                    atomic_json(manager.directory(value['job_id'])/'process_invocation.json',dict(url=url,pid=pid,shop=shop,mode=mode,policy_sha256=policy.sha256,phase='main_count_preflight'))
+                    atomic_json(manager.directory(value['job_id'])/'process_invocation.json',dict(url=url,pid=pid,shop=shop,mode=mode,policy_sha256=policy.sha256,phase='main_count_preflight',scheduled_account=scheduled_account))
+                    if on_job_created is not None:on_job_created(value['job_id'])
                     _progress(manager.directory(value['job_id']),f'商品 {pid} · 正在删除原首图并核验保存结果。')
                 try:preflight=run_main_count_preflight(manager,pid,shop,policy,_writer(config),independent,
-                    on_job_created=created,lock_timeout=900 if parallel_audit else 30)
+                    on_job_created=created,lock_timeout=900 if parallel_audit else 30,
+                    required_status='PENDING' if scheduled_account is not None else None)
                 except Exception:
                     if preflight_job:
                         path=manager.directory(preflight_job['job_id']);journal=_load(path/'local_execution.json') if (path/'local_execution.json').exists() else {}
                         if journal.get('state') in {'APPLY_UNKNOWN','STRUCTURE_CHECKED'}:
                             return dict(status='APPLY_UNKNOWN',technical_status='APPLY_UNKNOWN',phase='main_count_preflight',job_id=preflight_job['job_id'],pid=pid,shop=shop,retry_save_allowed=False,evidence_directory=str(path))
                     raise
-                if preflight['status']=='REVIEW_REQUIRED':return preflight
+                if preflight['status'] in {'REVIEW_REQUIRED','NO_LONGER_PENDING'}:return preflight
             limits=dict(ai_requests=policy.config['max_ai_requests_per_job'],full_resolution_images=10000,site_save=1)
             job=manager.create(pid,shop,limits,mode=mode,image_workflow='v2',image_options=options,model_config=profile,
                 model_budget=dict(mode='RECORD_ONLY',usage_source='GATEWAY_REPORTED_UNVERIFIED'))

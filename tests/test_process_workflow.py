@@ -97,7 +97,7 @@ class ProcessWorkflowTests(unittest.TestCase):
         return result
 
     def invoke(self, root, f, *extra, url='https://fake/products/1', scheduled=False,
-               scheduled_resume=None, on_job_created=None):
+               scheduled_resume=None, on_job_created=None, data_dir=None):
         from mye_c_automation.cli import main
         from mye_c_automation.execution_ledger import ExecutionLedger
         output=io.StringIO()
@@ -115,7 +115,7 @@ class ProcessWorkflowTests(unittest.TestCase):
             os.environ.pop('VLM_API_KEY', None)
             if scheduled:
                 from mye_c_automation.one_command import process_product
-                result=process_product(url,config_dir=f['cfg'],data_dir=root/'runtime',shop=7,
+                result=process_product(url,config_dir=f['cfg'],data_dir=data_dir or root/'runtime',shop=7,
                                        scheduled_account='f'*64,resume=scheduled_resume,
                                        on_job_created=on_job_created)
                 print(json.dumps(result))
@@ -126,7 +126,7 @@ class ProcessWorkflowTests(unittest.TestCase):
 
     def test_scheduled_partial_preserves_unreviewed_images_and_only_saves_verified_repair(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);f=self.fixture(root,partial=True,preflight=True)
+            root=Path(tmp);f=self.fixture(root,partial=True)
             state=f['writer'].state
             state['status']='PENDING'
             state['titleEn']='Existing title'
@@ -149,7 +149,7 @@ class ProcessWorkflowTests(unittest.TestCase):
 
     def test_scheduled_verified_product_advances(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);f=self.fixture(root,preflight=True)
+            root=Path(tmp);f=self.fixture(root)
             state=f['writer'].state
             state['status']='PENDING'
             f['writer'].advance_to_image_generation=lambda pid,status:state.update(status=status)
@@ -198,6 +198,10 @@ class ProcessWorkflowTests(unittest.TestCase):
     def test_scheduled_legacy_main_excess_preserves_count_and_saves_approved_repair(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);f=self.fixture(root,seven=True)
+            policy_path=f['cfg']/'automation.local.json'
+            policy=json.loads(policy_path.read_text())
+            policy['trim_seven_main_before_audit']=False
+            policy_path.write_text(json.dumps(policy))
             state=f['writer'].state;state['status']='PENDING'
             original=state['images']['main'][:]
             _,result,text=self.invoke(root,f,scheduled=True)
@@ -246,6 +250,50 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual(state['skus'][0]['skuImageUrl'],'https://fake/upload/1')
             self.assertEqual(state['images']['sku'],[])
             self.assertEqual(state['status'],'EDITING')
+
+    def test_scheduled_first_main_preflight_runs_once_and_recovers_lost_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,preflight=True)
+            state=f['writer'].state;state['status']='PENDING'
+            original=state['images']['main'][:]
+            f['writer'].advance_to_image_generation=lambda *_:None
+            save=f['writer'].save;jobs=[]
+            def response_lost(*args, **kwargs):
+                save(*args, **kwargs)
+                if f['counters']['saves']==1:raise TimeoutError('response lost')
+            f['writer'].save=response_lost
+            _,first,text=self.invoke(root,f,scheduled=True,on_job_created=jobs.append)
+            self.assertEqual(first['status'],'APPLY_UNKNOWN',text)
+            self.assertEqual(jobs,[first['job_id']])
+            self.assertEqual(f['counters']['model_calls'],0)
+            f['writer'].advance_to_image_generation=lambda pid,status:state.update(status=status)
+            _,second,text=self.invoke(root,f,scheduled=True,scheduled_resume=first['job_id'],on_job_created=jobs.append)
+            self.assertEqual(second['product_status_transition']['status'],'VERIFIED',text)
+            self.assertEqual(state['images']['main'],original[1:])
+            state['status']='PENDING'
+            self.invoke(root,f,scheduled=True,data_dir=root/'another-runtime')
+            self.assertEqual(state['images']['main'],original[1:])
+            self.assertEqual(f['counters']['saves'],1)
+
+    def test_scheduled_uses_verified_box_photo_for_mismatched_sku(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root)
+            state=f['writer'].state;state['status']='PENDING'
+            f['actions'].clear()
+            original=state['skus'][0]['skuImageUrl']
+            box=state['images']['main'][1]
+            def mark_box(value):
+                value.update(visual_class='TOY_WITH_RETAIL_BOX',retail_box_status='PRESENT',retail_box_bbox=[.6,.1,.9,.6],box_relation='SAME_PRODUCT')
+                value['sku_suitability']=dict(is_toy_photo=True,is_retail_box_photo=True,recommended_group='WITH_RETAIL_BOX')
+                return value
+            f['transforms'][hashlib.sha256(f['assets'][box]).hexdigest()]=mark_box
+            f['writer'].advance_to_image_generation=lambda pid,status:state.update(status=status)
+            _,result,text=self.invoke(root,f,scheduled=True)
+            self.assertEqual(result['status'],'AUTO_VERIFIED',text)
+            self.assertEqual(state['skus'][0]['skuImageUrl'],original)
+            self.assertEqual(state['skus'][1]['skuImageUrl'],box)
+            self.assertEqual(state['status'],'EDITING')
+            self.assertEqual(f['counters']['saves'],1)
 
     def test_url_command_repairs_assigns_saves_and_independently_reads_without_agent(self):
         with tempfile.TemporaryDirectory() as tmp:

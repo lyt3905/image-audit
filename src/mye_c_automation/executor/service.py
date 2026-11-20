@@ -159,6 +159,14 @@ class ExecutorService:
             for group in post.get('content_groups',[]):
                 if group['action']=='REPLACE_TWIN' and hashlib.sha256(self.writer.fetch_image(group['replacement_url'])).hexdigest()!=group['candidate_sha256']:
                     raise ValueError('APPROVED_ORIGINAL_BYTES_CHANGED')
+            urls=set(post.get('sku_assignments',{}).values()) | {row['url'] for row in post.get('sku_row_assignments',[])}
+            if urls:
+                selection=json.loads((self.root/'v2_sku_selection.json').read_text(encoding='utf-8'))
+                approved={row['url']:row['sha256'] for row in selection['selected_sku_images']}
+                if urls!=set(approved):raise ValueError('SCHEDULE_SKU_ASSIGNMENT_EVIDENCE_MISMATCH')
+                for url,digest in approved.items():
+                    if hashlib.sha256(self.writer.fetch_image(url)).hexdigest()!=digest:
+                        raise ValueError('APPROVED_SKU_IMAGE_BYTES_CHANGED')
         atomic_json(self.root/'expected_after.json',desired)
         if self.before_remote_write:self.before_remote_write()
         atomic_json(self.root/'save_attempt.json',{'site_save_calls':1,'state':'APPLY_UNKNOWN','expected_state_sha256':canonical_state_hash(desired)})

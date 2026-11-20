@@ -71,7 +71,7 @@ def prepare_partial_followup(source_directory,verification_directory,reader):
     return proof
 
 
-def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_factory,*,execution_ledger=None,on_job_created=None,lock_timeout=30,downloader=None):
+def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_factory,*,execution_ledger=None,on_job_created=None,lock_timeout=30,downloader=None,required_status=None):
     """Remove the first main image and matching references before AI review."""
     if policy.config.get('trim_seven_main_before_audit') is not True:return {'status':'NOT_NEEDED','model_requests':0}
     from mye_c_automation.account_coordination import account_lock
@@ -83,8 +83,16 @@ def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_f
     policy.authorize(pid,shop,[],execution=True)
     account=writer.account_fingerprint()
     with account_lock(account,timeout=lock_timeout):
+        if required_status is not None:
+            ledger=execution_ledger or ExecutionLedger()
+            try:already_done=ledger.scheduled_first_main_done(account,shop,pid)
+            finally:
+                if execution_ledger is None:ledger.close()
+            if already_done:return dict(status='NOT_NEEDED',reason='SCHEDULED_FIRST_MAIN_ALREADY_REMOVED',model_requests=0)
         if str(writer.current_shop())!=str(shop):raise ValueError('SHOP_CONTEXT_UNVERIFIED')
         product=writer.product(pid)
+        if required_status is not None and product.get('status')!=required_status:
+            return dict(status='NO_LONGER_PENDING',pid=pid,shop=shop,model_requests=0)
         if not can_remove_first_main(product):return {'status':'NOT_NEEDED','model_requests':0}
         policy.authorize(pid,shop,['DELETE'],execution=True)
         job=manager.create(pid,shop,{'site_save':1,'uploads':0,'translate_title':0},mode='auto_apply')
@@ -125,6 +133,7 @@ def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_f
             atomic_json(root/'independent_after.json',after)
             atomic_json(root/'independent_preflight_verification.json',{'ok':ok,'model_requests':0,'scope':'FIRST_MAIN_MATCHING_PRODUCT_REFERENCES_REMOVED_OTHER_FIELDS_PRESERVED'})
             if not ok:raise ValueError('MAIN_PREFLIGHT_INDEPENDENT_READBACK_MISMATCH')
+            if required_status is not None:ledger.record_scheduled_first_main(account,shop,pid,job['job_id'])
             ledger.finish(account,shop,pid,job['job_id'],'AUTO_VERIFIED');manager.finish_automatic(job['job_id'],'AUTO_VERIFIED')
             return dict(status='AUTO_VERIFIED',job_id=job['job_id'],model_requests=0,site_save_calls=1,upload_calls=0,
                 main_count_before=len(product['images']['main']),main_count_after=len(after['images']['main']),removed_url=source,
@@ -138,7 +147,7 @@ def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_f
             if owned:ledger.close()
 
 
-def resume_main_count_preflight(manager,job_id,reader):
+def resume_main_count_preflight(manager,job_id,reader,*,scheduled=False):
     """Reconcile the bound preflight save with no repeat PUT or model call."""
     from mye_c_automation.account_coordination import account_lock
     from mye_c_automation.execution_ledger import ExecutionLedger
@@ -159,7 +168,9 @@ def resume_main_count_preflight(manager,job_id,reader):
             value=deepcopy(value);value.pop('updatedAt',None);return value
         if protected(after)!=protected(expected):raise ValueError('MAIN_PREFLIGHT_INDEPENDENT_READBACK_MISMATCH')
         ledger=ExecutionLedger()
-        try:ledger.finish(job['account_fingerprint'],job['shop_id'],job['pid'],job_id,'AUTO_VERIFIED')
+        try:
+            if scheduled:ledger.record_scheduled_first_main(job['account_fingerprint'],job['shop_id'],job['pid'],job_id)
+            ledger.finish(job['account_fingerprint'],job['shop_id'],job['pid'],job_id,'AUTO_VERIFIED')
         finally:ledger.close()
         manager.finish_automatic(job_id,'AUTO_VERIFIED')
         proof=json.loads((root/'main_count_user_rule.json').read_text(encoding='utf-8'))

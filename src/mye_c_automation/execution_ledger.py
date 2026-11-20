@@ -18,6 +18,13 @@ class ExecutionLedger:
         self.db=sqlite3.connect(path,timeout=30,isolation_level=None)
         self.db.execute('CREATE TABLE IF NOT EXISTS executions (account TEXT, shop INTEGER, pid INTEGER, job TEXT, before_hash TEXT, operation TEXT, state TEXT, PRIMARY KEY(account,shop,pid))')
         self.db.execute('CREATE TABLE IF NOT EXISTS execution_job_locations (job TEXT PRIMARY KEY, directory TEXT NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS scheduled_first_main (account TEXT, shop INTEGER, pid INTEGER, job TEXT, PRIMARY KEY(account,shop,pid))')
+
+    def scheduled_first_main_done(self,account,shop,pid):
+        return self.db.execute('SELECT 1 FROM scheduled_first_main WHERE account=? AND shop=? AND pid=?',(account,shop,pid)).fetchone() is not None
+
+    def record_scheduled_first_main(self,account,shop,pid,job):
+        self.db.execute('INSERT OR IGNORE INTO scheduled_first_main VALUES (?,?,?,?)',(account,shop,pid,job))
 
     def register_job(self,job,directory):
         directory=str(Path(directory).resolve())

@@ -329,15 +329,36 @@ def prepare(directory,job,policy,gate):
         selection=dict(scope='EXISTING_SKU_IMAGE_REFERENCES',assignments={},row_assignments=[],
                        selected_sku_images=[],reason_codes=[])
         has_box=any(o['retail_box_status']=='PRESENT' for o in approved_observations.values())
+        mismatches={}
         for reference in inventory['occurrences']:
             if reference['target_type']!='sku_reference' or reference['sha256'] not in approved_observations:continue
             index=reference['sku_row_index'];sku=product['skus'][index]
             kind=packaging(sku.get('skuName',sku.get('name','')))
             observed=approved_observations[reference['sha256']]['retail_box_status']
             if (kind=='without_box' and observed!='ABSENT') or (kind=='with_box' and has_box and observed!='PRESENT'):
-                candidates.append(dict(remedy_id='SCHEDULE_SKU_'+reference['id'],item_id=reference['id'],action='WEB_DEFER',
-                    target={'sku_row_index':index},source={},checks={},evidence_ids=['full_ai_judgements.json'],
-                    reason_codes=['SKU_IMAGE_PACKAGING_MISMATCH']))
+                mismatches[index]=reference
+        if mismatches and policy.permits('SKU_ASSIGN'):
+            originals=[r for r in records if judgements.get(r['sha256'],{}).get('decision')=='KEEP']
+            proposed=select_v2(product,originals,allow_snapshot_rows=policy.config.get('allow_snapshot_sku_rows') is True)
+            sku_indices={str(sku_ids[index]):index for index in mismatches if index not in invalid_sku_rows}
+            located_rows={row['index']:row for row in proposed['row_assignments']}
+            for image in proposed['selected_sku_images']:
+                sku_id=image['target_sku_id']
+                index=sku_indices.get(sku_id) if sku_id is not None else (image['target_sku_locator'] or {}).get('index')
+                if index not in mismatches:continue
+                kind=packaging(mismatches[index]['sku_name'])
+                required='PRESENT' if kind=='with_box' else 'ABSENT'
+                if image['source_retail_box_status']!=required or image['url']==mismatches[index]['url']:continue
+                if sku_id is not None:
+                    selection['assignments'][sku_id]=image['url']
+                else:
+                    selection['row_assignments'].append(located_rows[index])
+                selection['selected_sku_images'].append(image)
+                mismatches.pop(index)
+        for index,reference in mismatches.items():
+            candidates.append(dict(remedy_id='SCHEDULE_SKU_'+reference['id'],item_id=reference['id'],action='WEB_DEFER',
+                target={'sku_row_index':index},source={},checks={},evidence_ids=['full_ai_judgements.json'],
+                reason_codes=['SKU_IMAGE_PACKAGING_MISMATCH']))
         images=product.get('images') or {}
         if len(images.get('main') or [])>6 or images.get('detail')==[]:
             candidates.append(dict(remedy_id='SCHEDULE_STRUCTURE',item_id='SCHEDULE_STRUCTURE',action='WEB_DEFER',
