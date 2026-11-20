@@ -295,6 +295,39 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual(state['status'],'EDITING')
             self.assertEqual(f['counters']['saves'],1)
 
+    def test_scheduled_executes_deepseek_removal_even_if_a_replacement_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root)
+            state=f['writer'].state;state['status']='PENDING'
+            f['actions'].clear()
+            notice='https://fake/image/seller-notice'
+            image=Image.new('RGB',(800,800),'white')
+            ImageDraw.Draw(image).text((80,100),'Seller returns policy',fill='black')
+            f['assets'][notice]=image_bytes(image)
+            state['images']['detail'].insert(0,notice)
+            body=json.loads(state['descriptionJson']);body.insert(1,dict(type='image',url=notice))
+            state['descriptionJson']=json.dumps(body)
+            def delete_notice(value):
+                value.update(decision='DELETE',visual_class='INFO_GRAPHIC',toy_present=False,
+                             sku_suitability=dict(is_toy_photo=False,is_retail_box_photo=False,recommended_group='UNKNOWN'),
+                             reason='Seller-specific returns notice without reusable product content')
+                return value
+            digest=hashlib.sha256(f['assets'][notice]).hexdigest()
+            f['transforms'][digest]=delete_notice
+            replacement=state['images']['main'][1]
+            replacement_digest=hashlib.sha256(f['assets'][replacement]).hexdigest()
+            versions=dict(schema='same-photo-versions/v1',matches={digest:dict(
+                candidate_sha256=replacement_digest,replacement_url=replacement)})
+            f['writer'].advance_to_image_generation=lambda pid,status:state.update(status=status)
+            with patch('mye_c_automation.visual_versions.find_versions',return_value=versions):
+                _,result,text=self.invoke(root,f,scheduled=True)
+            self.assertEqual(result['status'],'AUTO_VERIFIED',text)
+            self.assertNotIn(notice,state['images']['detail'])
+            self.assertEqual(len(state['images']['detail']),len(f['original']['images']['detail']))
+            self.assertNotIn(notice,state['descriptionJson'])
+            self.assertEqual(state['status'],'EDITING')
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,0))
+
     def test_url_command_repairs_assigns_saves_and_independently_reads_without_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);f=self.fixture(root);code,result,text=self.invoke(root,f)

@@ -72,7 +72,7 @@ def prepare(directory,job,policy,gate):
     def repair_content(digest,content):
         nonlocal loaded_lama
         result=judgements[digest];action=result['decision'];o=result.get('observation');reason=None;asset=None
-        twin=versions['matches'].get(digest)
+        twin=None if scheduled and action=='DELETE' else versions['matches'].get(digest)
         if twin:
             action='REPLACE_TWIN'
         if action in {'REMOVE_TEXT','AI_REGENERATE'}:
@@ -249,8 +249,6 @@ def prepare(directory,job,policy,gate):
         action,o,reason,asset,twin=next(steps) if outcome is None else outcome
         result=judgements[digest]
         retained=[]
-        if scheduled and action=='DELETE':
-            action='REVIEW';reason='SCHEDULE_REQUIRES_APPROVED_REPLACEMENT'
         if action=='DELETE':
             if o and o['retail_box_status']=='PRESENT':
                 for other_digest,other in judgements.items():

@@ -101,10 +101,12 @@ def validate_final_snapshot(final_snapshot, policy=None, context=None):
   if FIELD in (context.get('plan',{}).get('post_actions') or {}):check('REVIEWED_DETAIL_SCOPE','images',None,'exact user-reviewed detail removal',reviewed)
   prior_count=len((before.get('images') or {}).get('main',[]))
   if scheduled:
+   from mye_c_automation.image_content_plan import content_changes
+   deleted_urls=set(content_changes(context['plan'])[0])
    for pool in ('main','detail'):
     count=len(images.get(pool) or [])
-    before_count=len((before.get('images') or {}).get(pool) or [])
-    check('SCHEDULE_IMAGE_COUNT_PRESERVED','images.'+pool,count,before_count,count==before_count)
+    expected_count=sum(url not in deleted_urls for url in (before.get('images') or {}).get(pool) or [])
+    check('SCHEDULE_IMAGE_COUNT_PRESERVED','images.'+pool,count,expected_count,count==expected_count)
   unchanged_count=reviewed and prior_count>6 and images.get('main')==(before.get('images') or {}).get('main')
   nonincreased_excess=(automatic or scheduled) and prior_count>6 and 0<len(images.get('main',[]))<=prior_count
   if unchanged_count:warnings.append(dict(rule_id='EXISTING_MAIN_COUNT_UNCHANGED',actual=prior_count,scope='USER_REVIEWED_DETAIL_DELETION_ONLY',whole_product_verified=False))
