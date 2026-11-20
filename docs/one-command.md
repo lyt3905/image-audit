@@ -66,7 +66,7 @@
 
 ## 定时自动审核
 
-定时入口为 `run.cmd scheduled-audit`，使用同一套本地配置。先运行 `run.cmd scheduled-audit --baseline-only`，读取现有待编辑商品作为基线。再在 PowerShell 中运行 `scripts\Register-ScheduledAudit.ps1`，将 `ImageAudit-ScheduledReview` 注册到 Windows 任务计划程序。每天北京时间 09:30 至 21:00 每半小时直接调用本地程序一次。上一轮仍在运行时跳过本次。运行时需要 Windows 已登录当前用户，锁屏时也可运行。
+Windows 任务每天北京时间 09:30 至 21:00 每半小时启动 `run.cmd scheduled-audit`。批处理使用仓库的 `local` 配置和 `data` 目录，商品扫描、审核、回写和状态推进由它启动的程序执行。先运行 `run.cmd scheduled-audit --baseline-only`，读取现有待编辑商品作为基线。再在 PowerShell 中运行 `scripts\Register-ScheduledAudit.ps1`，将 `ImageAudit-ScheduledReview` 注册到 Windows 任务计划程序。上一轮仍在运行时跳过本次。运行时需要 Windows 已登录当前用户，锁屏时也可运行。
 
 后续扫描当前已授权店铺的全部待编辑商品，只处理基线之后首次发现的商品。每轮按配置限制处理件数。开启首图预处理后，定时入口先按内容移除原首图及相同引用，至少保留一张不同的主图，并在回读确认后开始审核。定时任务重试或重新审核同一商品时会保留首图预处理记录。修复图仍须通过复核和回读；全部通过后才推进到待生图，有未决项时继续留在待编辑。
 
