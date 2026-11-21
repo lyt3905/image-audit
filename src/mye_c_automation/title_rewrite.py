@@ -1,7 +1,7 @@
 """Build English titles from original fields; uncertain identity stays deferred."""
 import json
 import re
-from mye_c_automation.title_rules import PREFIX, SUFFIX, mappings, extract_models, normalize_model, source_match
+from mye_c_automation.title_rules import MAX_TITLE_LENGTH, PREFIX, SMALL_SCALE_ALIASES, SUFFIX, mappings, extract_models, normalize_model, source_match
 
 def rewrite_title(product,shop):
     def defer(reason): return {'ok':False,'decision':'DEFERRED','reason_codes':[reason]}
@@ -43,6 +43,9 @@ def rewrite_title(product,shop):
         source_match(name,original) for name in ('RT','MFT'))
     brand=selected['品牌'][:1]; series=selected['系列'];roles=selected['角色'];modifiers=selected['修饰'][:2]
     properties=selected['属性']
+    if any(source_match(alias, original) for alias in SMALL_SCALE_ALIASES):
+        modifiers = [term for term in modifiers if term not in {'Mini', 'Small Scale'}]
+        properties.append('Small Scale')
     if re.search(r'配件包|升级件|改造件|Upgrade Kit',original,re.I):
         properties=[p for p in properties if p!='Upgrade Kit']+['Upgrade Kit']
     if 'Figure Set' in properties: properties=[p for p in properties if p not in {'Figure','Ornament','Merchandise'}]
@@ -57,15 +60,15 @@ def rewrite_title(product,shop):
         return ' '.join([PREFIX[shop]]+(['Transformation'] if transforming else [])+brand+series+models+duplicates+roles+modifiers+properties+[SUFFIX])
     title=assemble()
     for trim in ('modifiers','series','brand','roles','duplicates'):
-        if len(title)<=120: break
+        if len(title) <= MAX_TITLE_LENGTH: break
         if trim=='modifiers': modifiers=[]
         elif trim=='series': series=[]
         elif trim=='brand': brand=['TF'] if brand else []
         elif trim=='roles':
-            while len(roles)>1 and len(assemble())>120: roles.pop()
+            while len(roles)>1 and len(assemble()) > MAX_TITLE_LENGTH: roles.pop()
         else: duplicates=[]
         title=assemble()
-    if len(title)>120: return defer('TITLE_CANNOT_FIT_WITH_IDENTITY')
+    if len(title) > MAX_TITLE_LENGTH: return defer('TITLE_CANNOT_FIT_WITH_IDENTITY')
     return {'ok':True,'decision':'AUTO_SAFE','titleEn':title,'modelCode':models[0] if models else None,
             'brandCode':200017853 if transforming else 200014695,
             'provenance':{'titleEn':['title'],'modelCode':['title','identityJson.modelCode'],'brandCode':['title']},

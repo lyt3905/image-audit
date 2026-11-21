@@ -374,7 +374,7 @@
     "titleEn": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 120
+      "maxLength": 128
     },
     "modelCode": {
       "type": [

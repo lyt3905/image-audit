@@ -19,7 +19,9 @@ class TranslationRetryTests(unittest.TestCase):
             receipt=executor.execute_auto(plan,policy)
             self.assertEqual(receipt['translation_status'],'TRANSLATION_PENDING')
             self.assertEqual(writer.calls,1)
-            def translate(pid,title):writer.data['titleTranslationZh']='新标题'
+            def translate(pid, title):
+                writer.data['titleTranslationZh'] = '新标题'
+                return {'success': True, 'data': {'titleTranslationZh': '新标题'}}
             writer.translate=Mock(side_effect=translate)
             result=executor.retry_translation(plan,policy)
             self.assertEqual(result['translation_status'],'TRANSLATED')
@@ -27,7 +29,7 @@ class TranslationRetryTests(unittest.TestCase):
             with self.assertRaises((ValueError,FileExistsError)):executor.retry_translation(plan,policy)
             self.assertEqual(writer.calls,1)
 
-    def test_retry_reconciles_committed_translation_without_duplicate_request(self):
+    def test_timeout_does_not_report_readback_as_the_api_response(self):
         with tempfile.TemporaryDirectory() as root:
             writer, plan = helpers.ApplyTests().fixture(root)
             policy = AutomationPolicy(dict(CONFIG, allow_actions={'TITLE_REWRITE': True}))
@@ -43,11 +45,12 @@ class TranslationRetryTests(unittest.TestCase):
             executor = LocalExecutor(writer, root)
             self.assertEqual(executor.execute_auto(plan, policy)['translation_status'], 'TRANSLATION_PENDING')
             observed = executor.recover_readback(plan)
-            self.assertEqual(observed.get('translation_status'), 'TRANSLATED')
+            self.assertEqual(observed['translation_status'], 'TRANSLATION_PENDING')
+            self.assertEqual(observed['translation_error'], 'TimeoutError')
+            self.assertNotIn('translation_response', observed)
             self.assertEqual(observed['translate_calls'], 0)
-            retried = executor.retry_translation(plan, policy)
-            self.assertEqual(retried['translation_status'], 'TRANSLATED')
-            self.assertEqual(retried['translate_calls'], 0)
+            with self.assertRaisesRegex(ValueError, 'STATE_DRIFT'):
+                executor.retry_translation(plan, policy)
             writer.translate.assert_called_once()
             self.assertEqual(writer.calls, 1)
 

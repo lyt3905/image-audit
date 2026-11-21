@@ -56,7 +56,7 @@ class SingleTranslationTests(unittest.TestCase):
             self.assertNotIn('bidirectional_consistency',title['checks'])
             self.assertNotIn('title_semantics',{r['task_type'] for r in json.loads((path/'ai_queue.json').read_text(encoding='utf-8'))['items']})
 
-    def test_read_only_resume_confirms_translation_committed_before_timeout(self):
+    def test_read_only_resume_keeps_translation_pending_without_api_response(self):
         from mye_c_automation.candidate_quality import CandidateQualityGate
         from mye_c_automation.execution_ledger import ExecutionLedger
         from mye_c_automation.executor.site_write_client import SiteWriteClient
@@ -88,8 +88,9 @@ class SingleTranslationTests(unittest.TestCase):
                     result = resume_verification(manager, path.name, SiteWriteClient(writer), CandidateQualityGate(inspector))
             finally:
                 inspector.close()
-            self.assertEqual(result['status'], 'AUTO_VERIFIED')
-            self.assertEqual(result['translation_status'], 'TRANSLATED')
+            self.assertEqual(result['status'], 'TRANSLATION_PENDING')
+            self.assertEqual(result['translation_status'], 'TRANSLATION_PENDING')
+            self.assertEqual(result['translation_error'], 'TimeoutError')
             self.assertEqual((writer.saves, writer.uploads, writer.translations), (1, 0, 1))
 
     def test_translation_error_hangs_without_automatic_retranslation_or_resave(self):

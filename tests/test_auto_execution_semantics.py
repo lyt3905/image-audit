@@ -37,8 +37,24 @@ class ExecuteSemanticsTests(unittest.TestCase):
                 writer.translate = Mock(side_effect=translate)
                 result = ExecutorService(Mock(), writer, root).execute(plan, {}, False)
                 self.assertEqual(result['translation_status'], expected)
+                self.assertEqual(result['translation_response'], {'success': True, 'data': {'titleTranslationZh': response_title}})
                 writer.translate.assert_called_once()
                 self.assertEqual(writer.calls, 1)
+
+    def test_changed_readback_cannot_supply_a_missing_api_translation(self):
+        with tempfile.TemporaryDirectory() as root:
+            writer, plan = ApplyTests().fixture(root)
+            plan['post_actions'] = {'translate_title': True}
+            response = {'success': True, 'data': {}, 'message': 'queued'}
+
+            def translate(pid, title):
+                writer.data['titleTranslationZh'] = 'Changed without a returned translation'
+                return response
+
+            writer.translate = Mock(side_effect=translate)
+            result = ExecutorService(Mock(), writer, root).execute(plan, {}, False)
+            self.assertEqual(result['translation_status'], 'TRANSLATION_PENDING')
+            self.assertEqual(result['translation_response'], response)
 
     def test_unchanged_chinese_title_is_pending_after_translation(self):
         from mye_c_automation.product_state import canonical_state_hash

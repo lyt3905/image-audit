@@ -54,9 +54,12 @@ class LocalExecutor:
         outcome='MATCHED' if matches else 'NOT_OBSERVED' if canonical_state_hash(current)==plan['precondition']['state_sha256'] else 'DRIFT'
         result={'write_outcome':outcome,'read_only':True,'retry_save_allowed':False,'status':'CONTENT_REVIEW_REQUIRED' if outcome=='MATCHED' else 'APPLY_UNKNOWN','site_save_calls':0,'upload_calls':0,'translate_calls':0,'status_calls':0,'changes':diff_state(expected,current) if expected is not None else None}
         if translation_required and outcome == 'MATCHED':
-            attempt = self._translation_attempt(plan)
-            result['translation_status'] = ('TRANSLATED' if attempt and verified_translation(attempt, current)
+            attempt = self._translation_attempt(plan) or {}
+            result['translation_status'] = ('TRANSLATED' if verified_translation(attempt, current)
                                             else 'TRANSLATION_PENDING')
+            for key in ('translation_response', 'translation_error'):
+                if key in attempt:
+                    result[key] = attempt[key]
         atomic_json(self.root/'recovery_readback.json',result)
         atomic_json(self.root/'recovery_after.json',current)
         return result
@@ -128,6 +131,8 @@ class LocalExecutor:
                       'upload_calls': 0, 'translate_calls': 0, 'status_calls': 0}
             if attempt and verified_translation(attempt, current):
                 result['translation_status'] = 'TRANSLATED'
+                if 'translation_response' in attempt:
+                    result['translation_response'] = attempt['translation_response']
                 return result
             baseline = attempt['baseline_zh'] if attempt else expected.get('titleTranslationZh')
             if current.get('titleTranslationZh') != baseline:

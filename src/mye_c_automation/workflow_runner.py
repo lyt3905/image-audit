@@ -561,7 +561,11 @@ def main(argv=None):
         if (plan['job_id'],plan['pid'],plan['shop'])!=(job['job_id'],job['pid'],job['shop_id']):raise ValueError('RECOVERY_BINDING_MISMATCH')
         writer=SiteWriteClient(_SiteTransport(cfg=json.loads(args.site_config.read_text(encoding='utf-8-sig')),verify_tls=True))
         result=LocalExecutor(writer,root).retry_translation(plan,policy)
-        if result['translation_status']=='TRANSLATED':result=resume_verification(manager,args.job,writer)
+        if result['translation_status'] == 'TRANSLATED':
+            try:
+                result = {**resume_verification(manager, args.job, writer), **result}
+            except Exception as exc:
+                result['verification_error'] = type(exc).__name__
         print(json.dumps(result,ensure_ascii=False));return
     if args.command=='recover-readback':
         from mye_c_automation.executor.local import LocalExecutor

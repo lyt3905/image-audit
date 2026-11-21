@@ -113,7 +113,8 @@ class VisualQualityInspector:
     def validate_title(self,product,generated):
         """User-selected title path: SOP/field checks and one translation, no VLM review."""
         proposed=generated.get('titleEn')
-        ok=generated.get('ok') is True and isinstance(proposed,str) and bool(proposed.strip()) and len(proposed)<=120
+        from mye_c_automation.title_rules import MAX_TITLE_LENGTH
+        ok=generated.get('ok') is True and isinstance(proposed,str) and bool(proposed.strip()) and len(proposed) <= MAX_TITLE_LENGTH
         if generated.get('verify_translation'):
             translated=product.get('titleTranslationZh')
             ok=ok and product.get('titleEn')==proposed and isinstance(translated,str) and bool(translated.strip())

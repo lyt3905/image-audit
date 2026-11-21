@@ -18,11 +18,7 @@ def verified_translation(attempt, observed):
     text = observed.get('titleTranslationZh')
     if not isinstance(text, str) or not text.strip() or attempt.get('rejected'):
         return False
-    for field in ('verified_zh', 'reported_zh'):
-        if field in attempt:
-            return text == attempt[field]
-    baseline = attempt['baseline_zh']
-    return text.strip() != (baseline.strip() if isinstance(baseline, str) else baseline)
+    return text == attempt.get('reported_zh')
 
 
 def translation_readback_matches(expected, observed, *, source=None):
@@ -45,27 +41,30 @@ class ExecutorService:
         attempt_path = self.root / 'translation_attempt.json'
         atomic_json(attempt_path, attempt)
         result['translate_calls'] = 1
-        response = self.writer.translate(plan['pid'], attempt['titleEn'])
-        if isinstance(response, dict):
-            rejected = response.get('ok') is False or response.get('success') is False
-            if response.get('success') is True and not rejected:
-                data = response.get('data')
-                text = data.get('titleTranslationZh') if isinstance(data, dict) else None
-                if isinstance(text, str) and text.strip():
-                    attempt['reported_zh'] = text
-                else:
-                    rejected = True
-            if rejected:
-                attempt['rejected'] = True
-            if rejected or 'reported_zh' in attempt:
-                atomic_json(attempt_path, attempt)
-            if rejected:
-                raise ValueError('TRANSLATION_RESPONSE_REJECTED_OR_INVALID')
+        try:
+            response = self.writer.translate(plan['pid'], attempt['titleEn'])
+        except Exception as exc:
+            result['translation_error'] = attempt['translation_error'] = type(exc).__name__
+            atomic_json(attempt_path, attempt)
+            raise
+
+        result['translation_response'] = attempt['translation_response'] = response
+        data = response.get('data') if isinstance(response, dict) else None
+        text = data.get('titleTranslationZh') if isinstance(data, dict) else None
+        if (isinstance(text, str) and text.strip() and response.get('success') is True
+                and response.get('ok') is not False):
+            attempt['reported_zh'] = text
+        else:
+            result['translation_error'] = attempt['translation_error'] = 'TRANSLATION_RESPONSE_REJECTED_OR_INVALID'
+        atomic_json(attempt_path, attempt)
+        if 'reported_zh' not in attempt:
+            raise ValueError(attempt['translation_error'])
         translated = self.writer.product(plan['pid'])
         self._identity(translated, plan)
         if (not verified_translation(attempt, translated)
                 or not translation_readback_matches(expected, translated, source=source)):
-            raise ValueError('TRANSLATION_READBACK_FAILED')
+            result['translation_error'] = 'TRANSLATION_READBACK_FAILED'
+            raise ValueError(result['translation_error'])
         atomic_json(attempt_path, dict(attempt, verified_zh=translated['titleTranslationZh']))
         result['translation_status'] = 'TRANSLATED'
 

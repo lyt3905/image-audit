@@ -13,6 +13,38 @@ def reply(title=TITLE,warnings=None,finish='stop'):
     return dict(choices=[dict(finish_reason=finish,message=dict(content=json.dumps(dict(titleEn=title,modelCode='NA-H74',warnings=warnings or [])),reasoning_content='raw thinking retained'))])
 
 class TitleGenerationTests(unittest.TestCase):
+    def setUp(self):
+        config = self.enterContext(tempfile.TemporaryDirectory())
+        self.config_dir = Path(config)
+        self.enterContext(patch.dict('os.environ', {'MYEC_CONFIG_DIR': config}))
+
+    def test_only_current_shop_rules_extend_the_shared_prompt(self):
+        shared = titles.make_messages(self.product(), 7)
+        rules = self.config_dir / 'title-prompts'
+        rules.mkdir()
+        (rules / '7.md').write_text('Shop 7 prefers the official character name.', encoding='utf-8')
+        (rules / '4.md').write_text('Shop 4 prefers a series label first.', encoding='utf-8')
+
+        model = Mock(return_value=reply())
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, job, policy, budget, judge = self.setup_job(tmp, model)
+            try:
+                row = titles.prepare_title(directory, job, policy, judge)[0]
+                messages = model.call_args.args[1]['messages']
+                self.assertTrue(messages[0]['content'].startswith(shared[0]['content'].rstrip()))
+                self.assertIn('Shop 7 prefers the official character name.', messages[0]['content'])
+                self.assertNotIn('Shop 4 prefers a series label first.', messages[0]['content'])
+                self.assertEqual(messages[1], shared[1])
+                self.assertEqual(titles.verify_title(directory, row, self.product())['titleEn'], TITLE)
+                self.assertEqual((directory / 'title_generation.prompt.md').read_text(encoding='utf-8'),
+                                 messages[0]['content'])
+                model.assert_called_once()
+                (rules / '7.md').write_text('Changed rule', encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'TITLE_PROMPT_CHANGED'):
+                    titles.verify_title(directory, row, self.product())
+            finally:
+                budget.close()
+
     def product(self):return dict(id=1,title='NewAge NA-H74 威震天 变形玩具',titleEn='old',identityJson={'modelCode':'NA-H74'},descriptionJson='PRIVATE BODY',price=123,skus=[dict(skuName='NA-H74 no retail box',price=456,skuImageUrl='PRIVATE URL')])
     def setup_job(self,root,transport,enabled=True,retries=2):
         manager=JobManager(Path(root)/'jobs');job=manager.create(1,7,{'ai_requests':20},mode='auto_apply',image_workflow='v2',model_budget={'mode':'RECORD_ONLY','usage_source':'FAKE_TRANSPORT'})
@@ -40,6 +72,39 @@ class TitleGenerationTests(unittest.TestCase):
                 finally:
                     budget.close()
 
+    def test_small_scale_is_rejected_without_source_evidence(self):
+        source = self.product() | {'title': 'NewAge NA-H74 威震天 迷你版'}
+        required = titles.required_title_terms(source)
+        self.assertEqual(titles.parse_result(reply(), 7, required=required)['titleEn'], TITLE)
+        with self.assertRaisesRegex(ValueError, 'TITLE_UNSUPPORTED_SMALL_SCALE'):
+            titles.parse_result(reply(TITLE.replace('Megatank', 'Megatank Small Scale')), 7, required=required)
+
+    def test_small_scale_is_required_and_title_limit_is_128(self):
+        source = self.product() | {'title': 'NewAge NA-H74 威震天 极小迷你版'}
+        required = titles.required_title_terms(source)
+        base = TITLE.replace('Megatank ', 'Megatank Small Scale ')
+        suffix = titles.SUFFIX
+        maximum = base[:-len(suffix)] + 'X' * (127 - len(base)) + ' ' + suffix
+
+        self.assertIn('Small Scale', required)
+        self.assertEqual(len(maximum), 128)
+        self.assertEqual(titles.parse_result(reply(maximum), 7, required=required)['titleEn'], maximum)
+        with self.assertRaisesRegex(ValueError, 'TITLE_TOO_LONG'):
+            titles.parse_result(reply(maximum.replace('Megatank', 'MegatankX')), 7, required=required)
+        with self.assertRaisesRegex(ValueError, 'TITLE_REQUIRED_CONTENT_MISSING'):
+            titles.parse_result(reply(TITLE), 7, required=required)
+
+    def test_compact_title_model_matches_hyphenated_source(self):
+        candidate = TITLE.replace('NA-H74 NAH74', 'NAH74')
+        with tempfile.TemporaryDirectory() as root:
+            directory, job, policy, budget, judge = self.setup_job(root, Mock(return_value=reply(candidate)), retries=0)
+            try:
+                row = titles.prepare_title(directory, job, policy, judge)[0]
+                self.assertEqual(row['action'], 'TITLE_REWRITE')
+                self.assertEqual(titles.verify_title(directory, row, self.product())['titleEn'], candidate)
+            finally:
+                budget.close()
+
     def test_canonical_hyphenated_model_satisfies_compact_source_model(self):
         source = self.product() | {'title': '魔方 MS01 擎天柱 变形玩具', 'identityJson': {}}
         expected = 'Hot Sale Transformation MS-TOYS MS-01 OP Commander Action Figures Collection Gifts'
@@ -56,7 +121,7 @@ class TitleGenerationTests(unittest.TestCase):
     def test_title_retry_explains_length_and_required_content(self):
         suffix = ' ' + titles.SUFFIX
         base = 'Hot Sale Transformation NewAge NA-H74 NAH74 Megatank '
-        too_long = base + 'X' * (121 - len(base) - len(suffix)) + suffix
+        too_long = base + 'X' * (129 - len(base) - len(suffix)) + suffix
         with tempfile.TemporaryDirectory() as root:
             transport = Mock(side_effect=[reply(too_long), reply()])
             directory, job, policy, budget, judge = self.setup_job(root, transport)
@@ -66,15 +131,41 @@ class TitleGenerationTests(unittest.TestCase):
                 first, second = [entry.args[1]['messages'] for entry in transport.call_args_list]
                 self.assertEqual(second[:2], first)
                 feedback = second[-1]['content']
-                for term in ('121', '120', 'NA-H74', 'Megatank'):
+                for term in ('129', '128', 'NA-H74', 'Megatank'):
                     self.assertIn(term, feedback)
+            finally:
+                budget.close()
+
+    def test_model_returns_full_title_with_configured_shop_affixes(self):
+        rules = self.config_dir / 'title-prompts'
+        rules.mkdir()
+        (rules / '7.json').write_text(json.dumps({'prefix': 'Shop Special', 'suffix': 'Collector Gifts'}), encoding='utf-8')
+        (rules / '7.md').write_text('Use the confirmed model number.', encoding='utf-8')
+        complete = 'Shop Special Transformation NewAge NAH74 NA-H74 Megatank Collector Gifts'
+        model = Mock(return_value=reply(complete))
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, job, policy, budget, judge = self.setup_job(tmp, model)
+            try:
+                row = titles.prepare_title(directory, job, policy, judge)[0]
+                self.assertEqual(row['titleEn'], complete)
+                self.assertEqual(titles.verify_title(directory, row, self.product())['titleEn'], complete)
+                messages = model.call_args.args[1]['messages']
+                data = json.loads(messages[1]['content'])
+                self.assertEqual((data['shop_prefix'], data['shop_suffix']), ('Shop Special', 'Collector Gifts'))
+                self.assertIn('Use the confirmed model number.', messages[0]['content'])
+                self.assertEqual(json.loads(titles.make_messages(self.product(), 4)[1]['content'])['shop_prefix'], 'In Stock')
+                model.assert_called_once()
+                with self.assertRaises(ValueError):
+                    titles.parse_result(reply(complete.removeprefix('Shop Special ')), 7)
+                with self.assertRaises(ValueError):
+                    titles.parse_result(reply(complete.removesuffix(' Collector Gifts')), 7)
             finally:
                 budget.close()
 
     def test_reference_payload_is_text_only_and_excludes_body_prices_images(self):
         p=self.product();before=copy.deepcopy(p);messages=titles.make_messages(p,7)
-        data=json.loads(messages[1]['content']);self.assertEqual(data['shop_prefix'],'Hot Sale')
-        self.assertEqual(set(data),{'title','titleEn','identityJson','skus','shop','shop_prefix'})
+        data=json.loads(messages[1]['content']);self.assertEqual(data['max_title_chars'],titles.MAX_TITLE_LENGTH)
+        self.assertEqual(set(data),{'title','titleEn','identityJson','skus','shop_prefix','shop_suffix','max_title_chars'})
         self.assertEqual(data['skus'],[{'skuName':'NA-H74 no retail box'}]);self.assertEqual(p,before)
         self.assertNotIn('PRIVATE',json.dumps(messages));self.assertIn('Megatank',messages[0]['content']);self.assertIn('Upgrade Kit',messages[0]['content'])
     def test_reference_format_and_shop_contract(self):

@@ -3,6 +3,7 @@ import hashlib
 import re
 from copy import deepcopy
 from mye_c_automation.product_state import canonical_json
+from mye_c_automation.title_rules import MAX_TITLE_LENGTH
 
 
 def plan_hash(plan):
@@ -49,7 +50,7 @@ def validate_plan(plan):
             identity_object(desired['identityJson'])
     if 'titleEn' in desired and (type(desired['titleEn']) is not str or not desired['titleEn'].strip()):
         raise ValueError('invalid title')
-    if automatic and len(desired.get('titleEn',''))>120:raise ValueError('title exceeds SOP limit')
+    if automatic and len(desired.get('titleEn','')) > MAX_TITLE_LENGTH:raise ValueError('title exceeds SOP limit')
     if 'brandId' in desired and (type(desired['brandId']) is not int or desired['brandId'] < 0):
         raise ValueError('invalid brand')
     if 'images' in desired:
