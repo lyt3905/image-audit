@@ -168,6 +168,27 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual(state['status'],'EDITING')
             self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
 
+    def test_xianyu_first_image_skips_preflight_and_is_audited(self):
+        for scheduled in (False, True):
+            with self.subTest(scheduled=scheduled), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                fixture = self.fixture(root, preflight=True)
+                writer = fixture['writer']
+                writer.state.update(status='PENDING', sourcePlatform='xianyu')
+                writer.advance_to_image_generation = lambda pid, status: writer.state.update(status=status)
+                fixture['actions'].clear()
+
+                _, result, output = self.invoke(root, fixture, scheduled=scheduled)
+
+                self.assertEqual(result['main_count_preflight']['status'], 'NOT_NEEDED', output)
+                self.assertEqual(result['main_count_preflight']['reason'], 'XIANYU_FIRST_MAIN_PRESERVED')
+                first_main = fixture['original']['images']['main'][0]
+                digest = hashlib.sha256(fixture['assets'][first_main]).hexdigest()
+                judgements = Path(result['evidence_directory']) / 'full_ai_judgements.json'
+                self.assertEqual(json.loads(judgements.read_text(encoding='utf-8'))[digest]['decision'], 'KEEP')
+                self.assertEqual(writer.state['images']['main'], fixture['original']['images']['main'])
+                self.assertEqual(writer.state['status'], 'EDITING')
+
     def test_scheduled_interruption_before_side_effect_restarts_safely(self):
         from mye_c_automation.execution_ledger import ExecutionLedger
         with tempfile.TemporaryDirectory() as tmp:

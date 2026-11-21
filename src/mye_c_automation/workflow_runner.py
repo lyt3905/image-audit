@@ -93,6 +93,8 @@ def run_main_count_preflight(manager,pid,shop,policy,writer,independent_reader_f
         product=writer.product(pid)
         if required_status is not None and product.get('status')!=required_status:
             return dict(status='NO_LONGER_PENDING',pid=pid,shop=shop,model_requests=0)
+        if product.get('sourcePlatform') == 'xianyu':
+            return dict(status='NOT_NEEDED',reason='XIANYU_FIRST_MAIN_PRESERVED',model_requests=0)
         if not can_remove_first_main(product):return {'status':'NOT_NEEDED','model_requests':0}
         policy.authorize(pid,shop,['DELETE'],execution=True)
         job=manager.create(pid,shop,{'site_save':1,'uploads':0,'translate_title':0},mode='auto_apply')
