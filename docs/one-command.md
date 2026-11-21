@@ -79,3 +79,15 @@ Windows 任务每天北京时间 09:30 至 21:00 每半小时启动 `run.cmd sch
 账本保存在数据目录的 `ledger/scheduled-image-audit.json`，每轮结果在 `logs/scheduled-image-audit-*.json`。如果保存结果不明确，下一轮优先用原 Job 回读确认，避免重复提交。已明确完成的部分整改不会在每次轮询时重新审核。
 
 每轮结束后更新 `reports/scheduled-review.md`，记录待复核商品、原因和对应的审核报告。浏览器可打开 `reports/scheduled-review.html`，查看原图、DeepSeek 审核意见及去水印候选图的并排对照。可运行 `run.cmd scheduled-audit --review-report-only` 根据本地账本重建清单。
+
+## 62 店本地审核
+
+62 店的后台 ID 为 `4`。本地配置目录为 `local/shops/4/`，执行策略的店铺白名单为 `[4]`。任务、账本、日志和待复核图文清单写入 `data/shops/4/`。
+
+在管理系统选中 62 店后，通过以下命令登记已有待编辑商品。此步骤只读取后台数据。
+
+```cmd
+run.cmd scheduled-audit --baseline-only --config-dir local\shops\4 --data-root data\shops\4
+```
+
+运行 `scripts\Run-Shop62Audit.cmd` 审核基线之后发现的新增待编辑商品。需要复跑已有待编辑商品时，可重复传入 `--product-id 商品ID` 指定范围。只读试跑用 `run.cmd process 商品链接 --shop 4 --audit-only --config-dir local\shops\4 --data-root data\shops\4`。待复核图文清单位于 `data/shops/4/reports/scheduled-review.html`。
