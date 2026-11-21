@@ -73,7 +73,10 @@ def main(argv=None):
             result=audit_snapshot(args.source_job,args.pid,args.shop,instruction=args.instruction,config_dir=args.config_dir,data_dir=args.data_root)
         elif args.command=='process':
             from mye_c_automation.one_command import process_product
+            from mye_c_automation.title_output import format_title_output, load_title_output
+            layouts = load_title_output(args.config_dir)
             result=process_product(args.url,config_dir=args.config_dir,data_dir=args.data_root,shop=args.shop,audit_only=args.audit_only,resume=args.resume)
+            result = format_title_output(result, layouts)
         elif args.command=='process-batch':
             import sys
             from mye_c_automation.one_command import process_batch

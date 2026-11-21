@@ -9,7 +9,7 @@ class TitleRulesTests(unittest.TestCase):
                 result=rewrite_title(self.product('NA-H74 '+source+' 威震天'),7)
                 self.assertTrue(result['ok'])
                 self.assertIn(target,result['titleEn'])
-                self.assertLessEqual(len(result['titleEn']),120)
+                self.assertLessEqual(len(result['titleEn']),128)
     def product(self,title): return {'title':title,'titleEn':'Old title','identityJson':{'logoCode':'keep'},'weight':0.2,'price':20}
     def test_shop_prefix_and_megatank(self):
         for shop,prefix in [(4,'In Stock'),(7,'Hot Sale')]:
@@ -26,7 +26,7 @@ class TitleRulesTests(unittest.TestCase):
     def test_compression_preserves_mandatory_words(self):
         product=self.product('Collection Space NA-H74 威震天 擎天柱 大黄蜂 红蜘蛛 原创 动画色 金属色 传世 配件包')
         result=rewrite_title(product,7)
-        self.assertTrue(result['ok']);self.assertLessEqual(len(result['titleEn']),120)
+        self.assertTrue(result['ok']);self.assertLessEqual(len(result['titleEn']),128)
         self.assertIn('NA-H74',result['titleEn']);self.assertIn('Upgrade Kit',result['titleEn'])
         self.assertTrue(result['titleEn'].endswith('Action Figures Collection Gifts'))
         self.assertEqual(product['identityJson'],{'logoCode':'keep'})

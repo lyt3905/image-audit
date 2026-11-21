@@ -9,7 +9,9 @@
         "retries": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 5
+          "maximum": 5,
+          "default": 1,
+          "description": "A title job can retry once at most. Values 2–5 are accepted for compatibility and are treated as 1."
         },
         "retry_delay": {
           "type": "number",

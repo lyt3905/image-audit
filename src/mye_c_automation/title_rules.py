@@ -5,6 +5,8 @@ import re
 SOP_PATH=Path(__file__).resolve().parent/'config/title-mappings.md'
 PREFIX={4:'In Stock',7:'Hot Sale'}
 SUFFIX='Action Figures Collection Gifts'
+MAX_TITLE_LENGTH = 128
+SMALL_SCALE_ALIASES = ('小比例', '极小迷你版', 'Small Scale')
 
 def mappings():
     groups={key:[] for key in ('品牌','系列','角色','修饰','属性')}

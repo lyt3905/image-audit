@@ -41,7 +41,10 @@ class SemanticWorkflowTests(unittest.TestCase):
                 self.saves+=1;product.clear();product.update(deepcopy(desired))
                 if snapshot_readback=='reorder':product['skus'].reverse()
                 if snapshot_readback=='price':product['skus'][0]['price']+=1
-            def translate(self,pid,title):self.translations+=1;product['titleTranslationZh']='热销 NA-H74 威震天'
+            def translate(self, pid, title):
+                self.translations += 1
+                product['titleTranslationZh'] = '热销 NA-H74 威震天'
+                return {'success': True, 'data': {'titleTranslationZh': product['titleTranslationZh']}}
             def fetch_image(self,url):return (manager.directory(job['job_id'])/('main.png' if url=='https://x/box' else 'detail.png')).read_bytes()
         writer=Writer();config=dict(CONFIG,allow_actions=dict(CONFIG['allow_actions'],TITLE_REWRITE=True,SKU_ASSIGN=True,BRAND_CODE=True))
         if snapshot_rows:config['allow_snapshot_sku_rows']=True

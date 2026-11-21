@@ -31,6 +31,55 @@ class TitleWorkflowTests(unittest.TestCase):
             plan=json.loads((Path(result['evidence_directory'])/'plan.v2.json').read_text());self.assertNotIn('translate_title',plan['post_actions']);self.assertNotIn('identityJson',plan['desired'])
             report=json.loads((Path(result['evidence_directory'])/'report_data.json').read_text());self.assertEqual(report['title']['titleEn'],TITLE)
             self.assertEqual(report['ai']['metrics_completeness'],'VERIFIED')
+    def test_shop_output_format_changes_display_without_changing_model_request(self):
+        requests = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for configured in (False, True):
+                root = Path(tmp) / str(configured)
+                root.mkdir()
+                workflow, fixture = self.fixture(root, warnings=['Verify character'])
+                model = fixture['model']
+
+                def capture(request, timeout):
+                    if json.loads(request.data)['messages'][0]['role'] == 'system':
+                        requests.append(request.data)
+                    return model(request, timeout)
+
+                fixture['model'] = capture
+                formats = fixture['cfg'] / 'title-output.local.json'
+                if configured:
+                    formats.write_text(json.dumps({'4': ['titleEn', 'modelCode'], '7': ['titleEn']}), encoding='utf-8')
+                code, result, stdout = workflow.invoke(root, fixture)
+                self.assertEqual(code, 0, stdout)
+                self.assertEqual(result['status'], 'AUTO_VERIFIED', stdout)
+                self.assertEqual(fixture['title_calls'], 1)
+                self.assertEqual(fixture['writer'].state['titleEn'], TITLE)
+
+            self.assertEqual(requests[0], requests[1])
+            self.assertEqual(result['title'], {'titleEn': TITLE})
+            evidence_path = Path(result['result_path'])
+            original_evidence = evidence_path.read_bytes()
+            self.assertEqual(json.loads(original_evidence)['title']['warnings'], ['Verify character'])
+
+            formats.write_text(json.dumps({'7': ['titleEn', 'modelCode', 'warnings']}), encoding='utf-8')
+            code, resumed, stdout = workflow.invoke(root, fixture, '--resume', result['job_id'])
+            self.assertEqual(code, 0, stdout)
+            self.assertEqual(resumed['title'], {'titleEn': TITLE, 'modelCode': 'NA-H74', 'warnings': ['Verify character']})
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(evidence_path.read_bytes(), original_evidence)
+
+    def test_invalid_shop_output_format_stops_before_model_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow, fixture = self.fixture(root)
+            formats = fixture['cfg'] / 'title-output.local.json'
+            formats.write_text('{"7": ["unknown_field"]}', encoding='utf-8')
+            code, result, _ = workflow.invoke(root, fixture)
+            self.assertEqual(code, 2)
+            self.assertEqual(result['message'], 'INVALID_TITLE_OUTPUT_FIELDS: 7')
+            self.assertEqual(fixture['counters']['model_calls'], 0)
+            self.assertEqual(fixture['counters']['saves'], 0)
+
     def test_warning_is_retained_without_overriding_first_valid_title(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);h,f=self.fixture(root,warnings=['角色不确定']);code,result,text=h.invoke(root,f)
@@ -54,6 +103,24 @@ class TitleWorkflowTests(unittest.TestCase):
             from contextlib import redirect_stdout
             with redirect_stdout(output):code=main(['fake','--scenario','twin','--with-title','--data-root',tmp])
             self.assertEqual(code,0,output.getvalue());result=json.loads(output.getvalue());self.assertEqual(result['status'],'AUTO_VERIFIED');self.assertTrue(result['title_enabled']);self.assertTrue(result['title']['applied'])
+
+    def test_format_only_title_is_not_saved_alongside_image_repairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workflow, fixture = self.fixture(root)
+            original_model = fixture['model']
+
+            def model(request, timeout):
+                if json.loads(request.data)['messages'][0]['role'] == 'system':
+                    return io.BytesIO(json.dumps(reply('Hot Sale Action Figures Collection Gifts')).encode())
+                return original_model(request, timeout)
+
+            fixture['model'] = model
+            _, result, text = workflow.invoke(root, fixture)
+            self.assertEqual(result['status'], 'PARTIALLY_AUTO_FIXED', text)
+            self.assertEqual(result['title']['status'], 'FAILED')
+            self.assertEqual(fixture['writer'].state['titleEn'], 'old title')
+            self.assertEqual(fixture['counters']['saves'], 1)
 
     def test_title_failure_does_not_block_independent_image_repairs(self):
         import urllib.error

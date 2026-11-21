@@ -19,7 +19,7 @@
     "TITLE_REWRITE": true
   },
   "title_rewrite": {
-    "retries": 2,
+    "retries": 1,
     "retry_delay": 1
   },
   "preserve_product_status": true,

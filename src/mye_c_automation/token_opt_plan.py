@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from mye_c_automation.title_rules import MAX_TITLE_LENGTH
 
 PLAN_SCHEMA = "token-opt-plan/v1"
 WORKFLOW_VERSION = "token-opt-v1"
@@ -102,8 +103,8 @@ def validate_plan(plan: dict[str, Any]) -> dict[str, Any]:
     if "fields" in desired:
         fields = _object(desired["fields"], "desired.fields")
         _keys(fields, {"titleEn", "brand", "identityJson", "weight"}, "desired.fields")
-        if "titleEn" in fields and (not isinstance(fields["titleEn"], str) or not 1 <= len(fields["titleEn"]) <= 120):
-            raise PlanError("desired.fields.titleEn must be 1..120 characters")
+        if "titleEn" in fields and (not isinstance(fields["titleEn"], str) or not 1 <= len(fields["titleEn"]) <= MAX_TITLE_LENGTH):
+            raise PlanError(f"desired.fields.titleEn must be 1..{MAX_TITLE_LENGTH} characters")
         if "identityJson" in fields and not isinstance(fields["identityJson"], dict):
             raise PlanError("desired.fields.identityJson must be an object")
 

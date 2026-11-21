@@ -206,9 +206,8 @@ def resume_verification(manager,job_id,reader,quality_gate=None,independent_read
             compiled=json.loads((root/'compiled_plan.json').read_text(encoding='utf-8'))
             partial=bool(compiled.get('deferred_count')) or compiled.get('whole_product_verified') is False
             status=('PARTIALLY_AUTO_FIXED' if partial else 'AUTO_VERIFIED') if checked['ok'] else 'CONTENT_REVIEW_REQUIRED'
-            if (root/'translation_pending.json').exists():
-                retried=json.loads((root/'translation_retry.json').read_text(encoding='utf-8')) if (root/'translation_retry.json').exists() else {}
-                if checked['ok'] and retried.get('translation_status')!='TRANSLATED':status='TRANSLATION_PENDING'
+            if checked['ok'] and observed.get('translation_status') == 'TRANSLATION_PENDING':
+                status = 'TRANSLATION_PENDING'
             result=dict(observed,status=status,content_validation=checked)
             result.update(run_id=uuid.uuid4().hex,total_elapsed_ms=round((time.perf_counter()-started)*1000,3))
             manager.finish_automatic(job_id,status);report(root,job,status,result,writer=reader,inspector=quality_gate.inspector)
@@ -671,7 +670,11 @@ def main(argv=None):
         if (plan['job_id'],plan['pid'],plan['shop'])!=(job['job_id'],job['pid'],job['shop_id']):raise ValueError('RECOVERY_BINDING_MISMATCH')
         writer=SiteWriteClient(_SiteTransport(cfg=json.loads(args.site_config.read_text(encoding='utf-8-sig')),verify_tls=True))
         result=LocalExecutor(writer,root).retry_translation(plan,policy)
-        if result['translation_status']=='TRANSLATED':result=resume_verification(manager,args.job,writer)
+        if result['translation_status'] == 'TRANSLATED':
+            try:
+                result = {**resume_verification(manager, args.job, writer), **result}
+            except Exception as exc:
+                result['verification_error'] = type(exc).__name__
         print(json.dumps(result,ensure_ascii=False));return
     if args.command=='recover-readback':
         from mye_c_automation.executor.local import LocalExecutor

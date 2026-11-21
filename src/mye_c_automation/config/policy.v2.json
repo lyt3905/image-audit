@@ -5,7 +5,7 @@
     "7": "Hot Sale",
     "4": "In Stock"
   },
-  "title_max_length": 120,
+  "title_max_length": 128,
   "main_max_count": 6,
   "image_min_short_side": 800,
   "brand_mapping": {
