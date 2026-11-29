@@ -193,14 +193,15 @@ def mask_for(size,observation,*,max_area=.25,dilation=2,image=None,geometry=None
             overlap_pixels=int(np.count_nonzero((mask>0)&(protected>0))),review_required=True))
     return mask,ratio
 
-def lama_torchscript(model_path,expected_sha256=None):
+def lama_torchscript(model_path,expected_sha256=None,*,device='cpu'):
     """Explicit local TorchScript model only; never download weights."""
     path=Path(model_path)
     if not path.is_file():raise ValueError('LAMA_UNAVAILABLE')
-    digest=sha(path)
+    from mye_c_automation.model_resources import file_sha256
+    digest=file_sha256(path)
     if expected_sha256 is not None and digest!=expected_sha256:raise ValueError('LAMA_MODEL_CHANGED')
     import torch
-    model=torch.jit.load(str(path),map_location='cpu').eval()
+    model=torch.jit.load(str(path),map_location=device).eval()
     arguments=list(model.forward.schema.arguments)[1:]
     if len(arguments)==2 and all(str(a.type)=='Tensor' for a in arguments):contract='IMAGE_MASK_TENSORS'
     elif len(arguments)==1 and str(arguments[0].type).startswith('Dict['):contract='IMAGE_MASK_DICTIONARY'
@@ -210,11 +211,13 @@ def lama_torchscript(model_path,expected_sha256=None):
         data=np.pad(image,((0,pad_h),(0,pad_w),(0,0)),mode='reflect')
         m=np.pad(mask,((0,pad_h),(0,pad_w)),mode='constant')
         with torch.inference_mode():
-            image_tensor=torch.from_numpy(data.transpose(2,0,1).copy()).float()[None]/255
-            mask_tensor=torch.from_numpy(m.copy()).float()[None,None]/255
+            image_tensor=torch.from_numpy(data.transpose(2,0,1).copy()).to(device=device,dtype=torch.float32)[None]/255
+            mask_tensor=torch.from_numpy(m.copy()).to(device=device,dtype=torch.float32)[None,None]/255
             output=model(image_tensor,mask_tensor) if contract=='IMAGE_MASK_TENSORS' else model({'image':image_tensor,'mask':mask_tensor})
         if isinstance(output,dict):output=output['inpainted']
-        return (output[0].clamp(0,1).numpy().transpose(1,2,0)[:h,:w]*255).round().astype(np.uint8)
+        if output.shape!=image_tensor.shape or not torch.isfinite(output).all().item():
+            raise ValueError('INVALID_LAMA_OUTPUT')
+        return (output[0].clamp(0,1).cpu().numpy().transpose(1,2,0)[:h,:w]*255).round().astype(np.uint8)
     run.model_sha256=digest;run.input_contract=contract
     return run
 

@@ -1,0 +1,208 @@
+{
+  "model": "space-bunny",
+  "cases": [
+    {
+      "id": "metal",
+      "title": "金属配件",
+      "source": "tests/测试图片素材/OPENCV_TELEA--06ad83e02301c629.png",
+      "source_sha256": "06ad83e02301c6291eb7f2425155101d3ff49f18b3c1972927b199097f1d21cf",
+      "remove": [
+        {
+          "label": "半透明灰色斜体文字“CT … Hardware Store”",
+          "reason": "文字横跨背景和商品且保持统一半透明度，属于后期叠加的店铺水印。",
+          "quad": [
+            18,
+            446,
+            984,
+            521
+          ]
+        }
+      ],
+      "confirmed": [
+        1
+      ],
+      "expected": {
+        "all": "ab6140b8904e134df485725158ab1bd84f0ad91890ac0ecc886031b512773447",
+        "confirmed": "ab6140b8904e134df485725158ab1bd84f0ad91890ac0ecc886031b512773447"
+      }
+    },
+    {
+      "id": "silver",
+      "title": "银色模型车",
+      "source": "tests/fixtures/space_bunny_lama/silver.png",
+      "source_sha256": "739319f7e2330c7a4221f653394fa53def6db43c30001f1aa3b56ba848413b64",
+      "remove": [
+        {
+          "label": "Transformers Genuine Products Store",
+          "reason": "红色店铺宣传文字叠加在商品图片中央，明显属于卖家后期水印",
+          "quad": [
+            301,
+            576,
+            679,
+            596
+          ]
+        }
+      ],
+      "confirmed": [
+        1
+      ],
+      "expected": {
+        "all": "827a9ed05aa58d4adbf2e22af5851befb4ef0531e04a903f3d2e56c7684c5479",
+        "confirmed": "827a9ed05aa58d4adbf2e22af5851befb4ef0531e04a903f3d2e56c7684c5479"
+      }
+    },
+    {
+      "id": "boxed",
+      "title": "四款玩具拼图",
+      "source": "tests/测试图片素材/5085-detail-02--be49fda2b68cf36d.webp",
+      "source_sha256": "be49fda2b68cf36dd9396e70f05b7e2300827a4e8be78f5ec6b0b37aec8c02b0",
+      "remove": [
+        {
+          "label": "In stock",
+          "reason": "图片底部后期加入的英文促销文字，不属于商品或包装原有印刷。",
+          "quad": [
+            23,
+            870,
+            394,
+            959
+          ]
+        },
+        {
+          "label": "Gk Robot Toy Store",
+          "reason": "图片底部加入的店铺名称水印，颜色及版式明显为卖家后制内容。",
+          "quad": [
+            496,
+            903,
+            966,
+            966
+          ]
+        }
+      ],
+      "confirmed": [
+        2
+      ],
+      "expected": {
+        "all": "3d72a3e20cf22c71075699202515d26e81b7b50ebb8948b21ca3f64b7b6cc5f5",
+        "confirmed": "848ef8a067cfb9593d6f5488be8c2f7c7767d436429dba6b91c9affdc187b2d1"
+      }
+    },
+    {
+      "id": "red",
+      "title": "红色机器人",
+      "source": "tests/fixtures/space_bunny_lama/red.webp",
+      "source_sha256": "c80562d0ae17b5e5c6831286df68414a6da59b7a6da183a8934b00d05cd960a5",
+      "remove": [
+        {
+          "label": "SO2B",
+          "reason": "图片左上方的大号白字黑边型号标记属于后期叠加，并非商品或包装上的印刷。",
+          "quad": [
+            53,
+            39,
+            309,
+            129
+          ]
+        },
+        {
+          "label": "In stock",
+          "reason": "左下角库存状态文字为卖家后期添加的促销信息。",
+          "quad": [
+            10,
+            913,
+            289,
+            980
+          ]
+        },
+        {
+          "label": "Tomeka Tide Office Mall Store",
+          "reason": "底部店铺名称为卖家后期叠加的店铺水印。",
+          "quad": [
+            313,
+            945,
+            988,
+            991
+          ]
+        }
+      ],
+      "confirmed": [
+        3
+      ],
+      "expected": {
+        "all": "289456acfce995adc8404f4e3b10bba4e6ea988d2485246be81ecba46479f07f",
+        "confirmed": "2358f751a9c80f241b4a7decf4f1cf8323f0fed1acce6196ce4681c0781c755d"
+      }
+    },
+    {
+      "id": "yellow",
+      "title": "黄色机器人",
+      "source": "tests/测试图片素材/framed--3569febeac721325.webp",
+      "source_sha256": "3569febeac721325e9c4cf075d28861a0431f6a55867513cc023159bf2e9fea0",
+      "remove": [
+        {
+          "label": "森乐堡 / SENLEBAO",
+          "reason": "左上角的店铺品牌水印，含彩色中文标志及英文店名。",
+          "quad": [
+            46,
+            6,
+            199,
+            91
+          ]
+        },
+        {
+          "label": "全新现货",
+          "reason": "右上角黄色促销角标上的后期宣传文字。",
+          "quad": [
+            839,
+            19,
+            952,
+            134
+          ]
+        },
+        {
+          "label": "全年低价",
+          "reason": "左下角黑色宣传框中的后期促销文字。",
+          "quad": [
+            8,
+            887,
+            277,
+            958
+          ]
+        },
+        {
+          "label": "新品上市",
+          "reason": "底部黄色横幅中的红色促销文案。",
+          "quad": [
+            325,
+            922,
+            531,
+            974
+          ]
+        },
+        {
+          "label": "现货",
+          "reason": "底部黄色横幅中的红色促销文案。",
+          "quad": [
+            550,
+            922,
+            653,
+            974
+          ]
+        },
+        {
+          "label": "下单即可发货",
+          "reason": "底部黄色横幅中的红色店铺宣传文案。",
+          "quad": [
+            674,
+            922,
+            976,
+            974
+          ]
+        }
+      ],
+      "confirmed": [],
+      "expected": {
+        "all": "b8e0633378ef3c66651f5eb2a162bdf1fdb378e1399ced28d5001be937e2204e",
+        "confirmed": "ea32cb37d1ba47561289a3c9f4ff1acf05191002fb1b24ae725a70dbfe2f9e8b"
+      }
+    }
+  ]
+}
