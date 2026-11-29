@@ -2,8 +2,8 @@
 import os
 from pathlib import Path
 
-def data_root(override=None):
-    value=override or os.environ.get('MYEC_DATA_ROOT')
+def data_root(override=None,*,use_environment=True):
+    value=override or (os.environ.get('MYEC_DATA_ROOT') if use_environment else None)
     if value:return Path(value).expanduser().resolve()
     project=Path(__file__).resolve().parents[2]
     if (project/'pyproject.toml').is_file():return project/'data'
@@ -16,8 +16,8 @@ def initialize_data(override=None):
         (root/folder).mkdir(parents=True,exist_ok=True)
     return root
 
-def config_root(override=None):
-    value=override or os.environ.get('MYEC_CONFIG_DIR')
+def config_root(override=None,*,use_environment=True):
+    value=override or (os.environ.get('MYEC_CONFIG_DIR') if use_environment else None)
     if value:return Path(value).expanduser().resolve()
     project=Path(__file__).resolve().parents[2]
     if (project/'pyproject.toml').is_file():return project/'local'

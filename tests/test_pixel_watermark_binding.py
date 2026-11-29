@@ -97,8 +97,14 @@ class PixelWatermarkBindingTests(unittest.TestCase):
         self.assertEqual(len(bindings), 1)
         self.assertGreater(execution['watermarks'][0]['bbox'][1], .55)
         self.assertEqual(original['watermarks'][0]['bbox'][1], .50)
-        self.assertTrue(retained_strokes(pixels, bindings))
-        self.assertFalse(retained_strokes(np.full_like(pixels, 215), bindings))
+        self.assertTrue(retained_strokes(pixels, bindings, source=pixels))
+        self.assertFalse(retained_strokes(np.full_like(pixels, 215), bindings, source=pixels))
+        left, top, right, bottom = bindings[0].box
+        smear = np.full_like(pixels, 215)
+        for fill in ((177, 105, 112), (180, 20, 30)):
+            with self.subTest(smear_color=fill):
+                smear[top:bottom, left:right] = fill
+                self.assertFalse(retained_strokes(smear, bindings, source=pixels))
         partial = np.full_like(pixels, 215)
         x = bindings[0].box[0]
         partial[:,x:x+32] = pixels[:,x:x+32]

@@ -40,10 +40,13 @@ class DecoratedCompositeTests(unittest.TestCase):
             rows = [{'item_id': 'FULL_'+name, 'target': {'image_id': name}, 'reason_codes': ['OWNER_UNPROVEN']}
                     for name in ('MAIN_000', 'DETAIL_000')]
             rows.append({'item_id': 'ANOMALY_0', 'target': {}, 'reason_codes': ["{'type': 'title_prefix'}"]})
+            rows.append({'item_id': 'V2_WATERMARK_A', 'target': {
+                'source_sha256': 'a'*64, 'occurrence_ids': ['MAIN_000','DETAIL_000'],
+            }, 'reason_codes': ['UNCONFIRMED_WATERMARK']})
             summary = summarize_deferred(directory, rows)
-            self.assertEqual(summary['record_count'], 3)
+            self.assertEqual(summary['record_count'], 4)
             self.assertEqual(summary['unique_image_contents'], 1)
-            self.assertEqual(len(summary['image_issue_groups']), 1)
+            self.assertEqual(len(summary['image_issue_groups']), 2)
             self.assertEqual(summary['outside_image_scope_records'], ['ANOMALY_0'])
 
     def fixture(self, directory):

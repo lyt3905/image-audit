@@ -271,6 +271,10 @@ def remove_text(source,observation,directory,*,rights,algorithm=None,lama=None,m
     try:
         mask,ratio=mask_for((w,h),observation,max_area=max_area,image=mask_image,geometry=geometry,inherited_mask=inherited,template_image=image,protection_geometry=print_protection,
             allow_protected_overlap=options['protection_overlap_trial'])
+        execution_mask=mask
+        if inherited is not None:
+            execution_mask,_=mask_for((w,h),observation,max_area=max_area,image=mask_image,template_image=image,
+                                      allow_protected_overlap=options['protection_overlap_trial'])
     except ValueError as exc:
         atomic_json(root/'mask_geometry.json',dict(input_sha256=digest,geometry=geometry,print_protection=print_protection,status='BLOCKED',reason=str(exc)))
         raise
@@ -291,7 +295,7 @@ def remove_text(source,observation,directory,*,rights,algorithm=None,lama=None,m
             max_area=max_area,implementation=sha(__file__),glyph_implementation=sha(template_glyphs.__file__),
             protection_overlap_trial=options['protection_overlap_trial'],
             execution_implementation=sha(Path(__file__).parent/'watermark_processing/text_masks.py'),
-            mask_source=sha(mask_source) if mask_source else None)
+            mask_source=sha(mask_source) if mask_source else None, residual_composition=2 if inherited is not None else None)
         cache_key=hashlib.sha256(json.dumps(binding,sort_keys=True).encode()).hexdigest();cache=ResultCache(cache_dir)
         try:
             cached=cache.get(cache_key);receipt=cached['receipt'];data=base64.b64decode(cached['png'],validate=True)
@@ -306,13 +310,13 @@ def remove_text(source,observation,directory,*,rights,algorithm=None,lama=None,m
         except (ValueError,KeyError,TypeError,OSError):pass
     if algorithm=='LAMA_INPAINT':
         if lama is None:raise ValueError('LAMA_UNAVAILABLE')
-        output=lama(image.copy(),mask.copy())
+        output=lama(image.copy(),execution_mask.copy())
     elif algorithm in {'OPENCV_TELEA','OPENCV_NS'}:
-        output=cv2.inpaint(image,mask,3,cv2.INPAINT_TELEA if algorithm=='OPENCV_TELEA' else cv2.INPAINT_NS)
+        output=cv2.inpaint(image,execution_mask,3,cv2.INPAINT_TELEA if algorithm=='OPENCV_TELEA' else cv2.INPAINT_NS)
     else:raise ValueError('UNKNOWN_INPAINT_ALGORITHM')
     if not isinstance(output,np.ndarray) or output.shape!=image.shape or output.dtype!=np.uint8:raise ValueError('INVALID_INPAINT_OUTPUT')
-    uniform_components=_uniform_background_cleanup(image,output,mask) if template_mode else 0
-    output[mask==0]=image[mask==0]
+    uniform_components=_uniform_background_cleanup(image,output,execution_mask) if template_mode else 0
+    output[execution_mask==0]=mask_image[execution_mask==0]
     with Image.open(source) as original:
         alpha=np.array(original.convert('RGBA').getchannel('A')) if original.mode=='RGBA' or 'transparency' in original.info else None
     if alpha is not None:
@@ -334,6 +338,60 @@ def remove_text(source,observation,directory,*,rights,algorithm=None,lama=None,m
         import base64
         cache.put(cache_key,dict(receipt=result,png=base64.b64encode(output_path.read_bytes()).decode()),lambda value:None)
     result=reviewed_candidate(result);atomic_json(root/(algorithm+'.json'),result);return result
+
+
+TEXT_BLUR = 'OPENCV_LOCAL_TEXT_BLUR'
+
+
+def text_blur_mask(size, observation, options):
+    """Bound the fallback to explicit text regions with no protected overlap."""
+    from mye_c_automation.watermark_processing.contracts import policy_options
+
+    marks = observation['watermarks']
+    targets = [mark for mark in marks if mark_disposition(mark) == 'REMOVABLE']
+    if not targets or any(mark.get('content_type') != 'TEXT' or
+                          mark.get('repair_mode') not in (None, 'REGION') or
+                          mark.get('glyph_search_scope') == 'IMAGE' for mark in targets):
+        raise ValueError('TEXT_BLUR_EXPLICIT_TEXT_REGIONS_REQUIRED')
+    protected = [dict(mark, preserve_mode='EXACT_REGION') for mark in marks if mark_disposition(mark) != 'REMOVABLE']
+    strict = dict(observation, preserve_regions=[dict(row, scope='EXACT_REGION') for row in observation['preserve_regions']])
+    max_area = min(.08, options['max_mask_area'], policy_options(options.get('watermark_processing'))['max_mask_area'])
+    width, height = size
+    mask = np.zeros((height, width), np.uint8)
+    for target in targets:
+        xs, ys = zip(*region(target))
+        short_side = min((max(xs)-min(xs))*width, (max(ys)-min(ys))*height)
+        # Detector boxes can end inside anti-aliased strokes or miss word edges.
+        margin = max(2, round(short_side/2))
+        target_mask, _ = mask_for(size, dict(strict, watermarks=[target, *protected]),
+                                  max_area=max_area, dilation=margin)
+        np.maximum(mask, target_mask, out=mask)
+    ratio = np.count_nonzero(mask)/mask.size
+    if ratio > max_area:
+        raise ValueError('MASK_AREA')
+    return mask, ratio
+
+
+def blur_text(source, observation, directory, options):
+    with Image.open(source) as image:
+        original = np.array(image.convert('RGBA'))
+        mask, ratio = text_blur_mask(image.size, observation, options)
+    output = original.copy()
+    count, labels, boxes, _ = cv2.connectedComponentsWithStats(mask)
+    for label in range(1, count):
+        x, y, width, height, _ = boxes[label]
+        rows, columns = slice(y, y+height), slice(x, x+width)
+        region = labels[rows, columns] == label
+        rgb = original[rows, columns, :3]
+        # Scale with the text region so the same rule handles small and large fonts.
+        blurred = cv2.GaussianBlur(rgb, (0, 0), sigmaX=max(2, min(width, height)/2))
+        output[rows, columns, :3][region] = blurred[region]
+    path, mask_path = directory/'text-blurred.png', directory/'text-blur-mask.png'
+    Image.fromarray(output).save(path)
+    Image.fromarray(mask).save(mask_path)
+    return dict(algorithm=TEXT_BLUR, input_path=str(source), input_sha256=sha(source),
+                output_path=str(path), output_sha256=sha(path), mask_path=str(mask_path),
+                mask_sha256=sha(mask_path), mask_ratio=ratio, execution_observation=observation)
 
 
 def protected_region_comparison(source,candidate,observation,mask=None):
@@ -363,7 +421,7 @@ def protected_region_comparison(source,candidate,observation,mask=None):
         mask_overlap_pixels=int(np.count_nonzero((union>0)&selected)),semantic_classification=False,
         status='PENDING_ACTUAL_VISUAL_REVIEW')
 
-def deterministic_quality(source,candidate,mask=None):
+def deterministic_quality(source,candidate,mask=None,*,local_crop=False):
     try:
         before=pixels(source);after=pixels(candidate)
         with Image.open(source) as im:before_rgba=np.array(im.convert('RGBA'))
@@ -371,7 +429,7 @@ def deterministic_quality(source,candidate,mask=None):
             if im.format not in {'PNG','JPEG','WEBP'} or im.mode not in {'RGB','RGBA'}:raise ValueError('FORMAT_SIZE_MODE')
             if im.mode=='RGBA' and im.getchannel('A').getextrema()==(0,0):raise ValueError('TRANSPARENT_CANDIDATE')
             after_rgba=np.array(im.convert('RGBA'))
-        if not np.any(np.ptp(after_rgba.reshape(-1,4),axis=0)>0):raise ValueError('BLANK_CANDIDATE')
+        if not local_crop and not np.any(np.ptp(after_rgba.reshape(-1,4),axis=0)>0):raise ValueError('BLANK_CANDIDATE')
         if Path(candidate).stat().st_size>20*1024*1024 or after.shape!=before.shape:raise ValueError('SHAPE_OR_BYTES')
         if np.array_equal(before_rgba,after_rgba):raise ValueError('UNCHANGED_CANDIDATE')
         if mask is not None:

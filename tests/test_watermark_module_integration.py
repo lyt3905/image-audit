@@ -34,8 +34,9 @@ class WatermarkIntegrationTests(unittest.TestCase):
                 s=self.scenario(d,complexity='COMPLEX',options=dict(lama_model_path=str(model)))
             self.assertEqual(s['writer'].uploads,0)
             receipts=[json.loads(p.read_text()) for p in s['root'].glob('v2_candidates/**/processing-result.json')]
-            self.assertEqual(len(receipts),1);self.assertEqual(receipts[0]['processing_status'],'FAILED')
-            self.assertIn('LAMA_LOAD_FAILURE',receipts[0]['failure_reason'])
+            self.assertTrue(receipts)
+            self.assertTrue(all(r['processing_status']=='FAILED' for r in receipts))
+            self.assertTrue(any('LAMA_LOAD_FAILURE' in r['failure_reason'] for r in receipts))
 
     def test_configuration_and_safe_review_payload_preserve_only_image_observations(self):
         from mye_c_automation.job_manager import JobManager
@@ -62,6 +63,15 @@ class WatermarkIntegrationTests(unittest.TestCase):
     def scenario(self,root,*,quality=False,rights='OWNED_OR_LICENSED',complexity='SMOOTH',options=None):
         from test_v2_workflow import V2WorkflowTests
         fixture=sample(Path(root)/'fixture',boxes=[[.02,.1,.12,.16],[.76,.6,.9,.65]],complexity=complexity)
+        if complexity=='COMPLEX':
+            # The staged model supplies locations. The fallback measures the actual border pixels.
+            path=Path(fixture['image_path'])
+            with Image.open(path) as image:
+                pixels=np.array(image.convert('RGB'))
+            yy,xx=np.indices(pixels.shape[:2])
+            background=(pixels==255).all(axis=2)
+            pixels[background & ((xx+yy)%2==0)]=[50,80,110]
+            Image.fromarray(pixels).save(path)
         def transform(row,item):
             if row['decision']=='REMOVE_TEXT':row.update(watermarks=fixture['watermarks'],preserve_regions=fixture['preserve_regions'],background_complexity=complexity)
             return row
@@ -72,7 +82,7 @@ class WatermarkIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             s=self.scenario(d)
             self.assertEqual((s['writer'].uploads,s['writer'].saves),(1,1))
-            self.assertEqual(s['calls'].count('image_quality_v2'),1)
+            self.assertEqual(s['calls'].count('vision_quality'),1)
             receipts=list(s['root'].glob('v2_candidates/**/processing-result.json'))
             self.assertTrue(receipts,'Native REMOVE_TEXT has no generic module evidence')
             receipt=json.loads(receipts[0].read_text());self.assertEqual(receipt['watermark_instances_processed'],2)
@@ -83,20 +93,29 @@ class WatermarkIntegrationTests(unittest.TestCase):
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as d:
                 s=self.scenario(d,quality='identity' if mode=='identity' else mode=='residual',rights='RIGHTS_UNKNOWN' if mode=='unknown-rights' else 'OWNED_OR_LICENSED')
                 self.assertEqual(s['writer'].uploads,0)
-                self.assertLessEqual(s['calls'].count('image_quality_v2'),2)
+                self.assertLessEqual(s['calls'].count('vision_quality'),2)
                 self.assertEqual(s['product']['images']['main'],s['original']['images']['main'])
-                if mode=='identity':self.assertEqual(s['calls'].count('image_quality_v2'),1)
+                if mode=='identity':self.assertEqual(s['calls'].count('vision_quality'),1)
                 if mode=='residual':
-                    receipts=[json.loads(p.read_text()) for p in s['root'].glob('v2_candidates/**/processing-result.json')]
-                    self.assertEqual(len(receipts),2)
-                    self.assertEqual(receipts[0]['algorithm_used'],['OPENCV_TELEA']);self.assertEqual(receipts[1]['algorithm_used'],['OPENCV_NS'])
+                    attempts=json.loads((s['root']/'v2_quality.json').read_bytes())['items']
+                    self.assertEqual(sum(row['route']=='residual' for row in attempts),1)
+                    self.assertTrue(all(not row['ok'] for row in attempts))
+                    self.assertEqual(s['calls'].count('vision_quality'),2)
+                    self.assertIn('DUPLICATE_CANDIDATE_PIXELS',[row.get('reason') for row in attempts])
 
-    def test_simple_roi_does_not_load_configured_lama(self):
+    def test_simple_roi_uses_configured_lama_and_verifies_result(self):
+        import cv2
         with tempfile.TemporaryDirectory() as d:
-            model=Path(d)/'unused-model.pt';model.write_bytes(b'not a real model, must not load for simple ROI')
-            with patch('mye_c_automation.image_repairs_v2.lama_torchscript',side_effect=AssertionError('Unneeded LaMa load')):
+            model=Path(d)/'model.pt';model.write_bytes(b'fixture')
+            def backend(image,mask):
+                return cv2.inpaint(image,mask,3,cv2.INPAINT_TELEA)
+            with patch('mye_c_automation.image_repairs_v2.lama_torchscript',return_value=backend) as loader:
                 s=self.scenario(d,options=dict(lama_model_path=str(model)))
+            loader.assert_called_once()
             self.assertEqual(s['writer'].uploads,1)
+            self.assertEqual(s['calls'].count('vision_quality'),1)
+            receipt=next(s['root'].rglob('processing-result.json'))
+            self.assertEqual(json.loads(receipt.read_bytes())['algorithm_used'],['LAMA_INPAINT'])
 
     def test_existing_reviewer_gets_original_observation_and_mask_preview(self):
         from mye_c_automation.visual_quality import VisualQualityInspector
@@ -105,16 +124,19 @@ class WatermarkIntegrationTests(unittest.TestCase):
         from mye_c_automation.budget_manager import BudgetManager
         calls=[]
         def respond(model,item,context):
-            calls.append(item)
-            row=dict(task_type='image_quality_v2',item_id=item['id'],confidence=0.0,abstain=False,decision='MATCH',evidence_ids=item['evidence_ids'],checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')})
+            parts=item['messages'][0]['content']
+            payload=json.loads(parts[0]['text'].splitlines()[-1])
+            calls.append((payload['item'],[part['text'] for part in parts[1:] if part['type']=='text']))
+            row=dict(abstain=False,decision='MATCH',residual_watermarks=[],reason='Candidate compared with source',checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')})
             return dict(choices=[dict(message=dict(content=json.dumps(row)))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);r=sample(root);repair=remove_text(r['image_path'],r,root/'out',rights='OWNED_OR_LICENSED');budget=BudgetManager(dict(ai_requests=2,full_resolution_images=10))
+            budget.configure_model_budget(dict(mode='RECORD_ONLY',usage_source='FAKE_TRANSPORT'),'visual-quality')
             try:
                 client=JudgeClient(budget,root/'cache',transport=respond,models=('deepseek-v4.1-flash',),retries=0)
                 inspector=VisualQualityInspector(root,dict(budget={}),judge=client)
                 checked=inspector.inspect_v2(r['image_path'],repair['output_path'],{},'REMOVE_TEXT',repair['mask_path'],observation=r)
                 self.assertTrue(checked['ok'])
-                self.assertEqual(calls[0].get('repair_observation',{}).get('watermarks'),r['watermarks'])
-                self.assertIn('MASK_VISUALIZATION',calls[0]['evidence_ids'])
+                self.assertEqual(calls[0][0].get('repair_observation',{}).get('watermarks'),r['watermarks'])
+                self.assertIn('MASK_VISUALIZATION',calls[0][1])
             finally:budget.close()

@@ -15,7 +15,8 @@ def low_scores(row):
         if key in row:row[key]=0.0
     if 'field_confidences' in row:
         row['field_confidences']={k:0.0 for k in row['field_confidences']}
-    for mark in row.get('watermarks',[]):mark['confidence']=0.0
+    for mark in row.get('watermarks',[]):
+        if 'confidence' in mark:mark['confidence']=0.0
     return row
 
 
@@ -52,8 +53,8 @@ class ConfidenceRecordOnlyTests(unittest.TestCase):
                 client.cache=self.root/action;client.cache.mkdir();client.result_cache.root=client.cache
                 result=self.decide(client)
                 self.assertEqual(result['decision'],action)
-                self.assertEqual(result['observation']['confidence'],0.0)
-                self.assertEqual(result['confidence_policy'],'RECORD_ONLY')
+                self.assertNotIn('confidence',result['observation'])
+                self.assertEqual(result['confidence_policy'],'NOT_REQUESTED')
                 self.assertEqual(len(calls),1)
 
     def test_zero_region_confidence_still_generates_only_the_requested_mask(self):
@@ -95,13 +96,13 @@ class ConfidenceRecordOnlyTests(unittest.TestCase):
                 self.assertTrue(s['result']['content_validation']['ok'])
                 self.assertEqual(s['product']['descriptionJson'],s['original']['descriptionJson'])
                 metrics=json.loads((s['root']/'full_ai_metrics.json').read_text())
-                self.assertTrue(all(c['result']['confidence']==0.0 for c in metrics['calls']))
+                self.assertTrue(all('confidence' not in (c.get('result') or {}) for c in metrics['calls']))
                 protocol=json.loads((s['root']/'full_audit_protocol.json').read_text())
-                self.assertEqual(protocol['confidence_policy'],'RECORD_ONLY')
+                self.assertEqual(protocol['confidence_policy'],'NOT_REQUESTED')
                 self.assertIsNone(protocol['threshold'])
                 quality=json.loads((s['root']/'v2_quality.json').read_text())['items']
                 self.assertTrue(quality)
-                self.assertEqual(quality[0]['judgement']['results'][0]['confidence'],0.0)
+                self.assertNotIn('confidence',quality[0]['judgement']['results'][0])
 
     def test_low_score_never_overrides_an_explicit_quality_failure(self):
         with tempfile.TemporaryDirectory() as root:

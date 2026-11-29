@@ -10,6 +10,7 @@ def summarize_deferred(directory,rows):
     path=Path(directory)/'full_audit_report.json'
     full=json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
     occurrences=full.get('occurrences',[]);groups={};sku=[];outside=[];other=[]
+    known_contents={entry['sha256'] for entry in occurrences if entry.get('sha256')}
     for row in rows:
         target=row.get('target',{});reasons=sorted(set(row.get('reason_codes',[])))
         if row.get('item_id','').startswith('ANOMALY_') and any('title' in reason or 'brand_rule' in reason for reason in reasons):
@@ -19,8 +20,9 @@ def summarize_deferred(directory,rows):
         occurrence=next((entry for entry in occurrences if entry.get('id')==target.get('image_id')),None)
         if occurrence is None and target.get('pool') is not None:
             occurrence=next((entry for entry in occurrences if (entry.get('pool'),entry.get('index'))==(target.get('pool'),target.get('index'))),None)
-        if occurrence and occurrence.get('sha256'):
-            digest=occurrence['sha256'];key=(digest,tuple(reasons))
+        digest=occurrence.get('sha256') if occurrence else target.get('source_sha256')
+        if digest in known_contents:
+            key=(digest,tuple(reasons))
             group=groups.setdefault(key,{'sha256':digest,'reason_codes':reasons,'occurrences':[]})
             group['occurrences'].append(row['item_id'])
         else:other.append(row['item_id'])

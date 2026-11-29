@@ -24,7 +24,7 @@ class ModelDirectedTests(unittest.TestCase):
             retail_box_status='UNCERTAIN',watermarks=[mark()],clear=False,subject_complete=False))
         result=self.decide(client)
         self.assertEqual(result['decision'],'DELETE')
-        self.assertEqual(result['observation'],result['results'][0])
+        self.assertEqual({k:result['observation'][k] for k in result['results'][0]},result['results'][0])
         self.assertEqual(result['reason_codes'],[])
         self.assertEqual(result['policy_adjustments'],[])
         self.assertEqual(result['decision_authority'],'MODEL')
@@ -35,7 +35,7 @@ class ModelDirectedTests(unittest.TestCase):
         with patch('mye_c_automation.ai_judge.image_action_decision.apply_visual_rules',side_effect=AssertionError('no program semantic decision')):
             result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
-        self.assertEqual(result['observation'],result['results'][0])
+        self.assertEqual({k:result['observation'][k] for k in result['results'][0]},result['results'][0])
 
     def test_review_abstain_and_transport_failure_stay_unresolved(self):
         for action,abstain in (('REVIEW',False),('DELETE',True)):

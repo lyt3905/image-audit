@@ -15,11 +15,11 @@ class RuntimeReadinessTests(unittest.TestCase):
 
     def test_shipped_policy_reaches_formal_fake_twin_save(self):
         import test_v2_workflow as workflow
-        from test_visual_versions import FIXTURE,framed_observation
+        from test_visual_versions import VersionWorkflowTests
         config=json.loads(resource_path('config/automation.v2.example.json').read_text())
         config['enabled']=True
         with tempfile.TemporaryDirectory() as root,patch.object(workflow,'CONFIG',config):
-            s=workflow.V2WorkflowTests.scenario(self,root,['REMOVE_TEXT','KEEP'],asset_images={0:FIXTURE/'framed.bin',1:FIXTURE/'clean.bin'},observation_transform=framed_observation)
+            s=VersionWorkflowTests.scenario(self,root)
             rows=json.loads((s['root']/'auto_decisions.json').read_text())['items']
             self.assertTrue(any(r['action']=='REPLACE_TWIN' and r['decision']=='AUTO_SAFE' for r in rows))
             self.assertEqual((s['writer'].saves,s['writer'].uploads),(1,0))

@@ -17,14 +17,111 @@ from mye_c_automation.resources import resource_path
 
 
 class ProcessWorkflowTests(unittest.TestCase):
+    def test_unknown_shop_queues_originals_before_any_preflight_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); f=self.fixture(root,seven=True)
+            f['writer'].state.pop('sourceShopName',None)
+            f['transforms'][f['approved_source']]=lambda row:dict(row,overlay_scan=dict(status='PRESENT',
+                regions=[dict(bbox=[.01,.92,.14,.97],content_type='TEXT')]))
+            with patch('mye_c_automation.watermark_discovery.wake') as wake:
+                _,result,text=self.invoke(root,f)
+                self.assertEqual(result['status'],'DISCOVERY_QUEUED',text)
+                self.assertEqual((f['counters']['model_calls'],f['counters']['saves'],f['counters']['uploads']),(0,0,0))
+                self.assertEqual(result['discovery']['unique_images'],7)
+                self.assertTrue(wake.called)
+                from mye_c_automation.watermark_discovery import drain
+                with patch('mye_c_automation.ai_judge.client._open_model_request',side_effect=f['model']), patch.dict(
+                        os.environ,{'VLM_API_KEY':'fake-key-do-not-print','MYEC_CONFIG_DIR':str(f['cfg'])}):
+                    drain(Path(result['discovery']['queue']))
+                report=json.loads(Path(result['discovery']['result']).read_bytes())
+                self.assertEqual(report['status'],'COMPLETED',report)
+                self.assertEqual(report['reviewed'],7)
+                self.assertGreater(report['watermark_review']['pending'],0)
+
+    def test_named_supplier_cannot_reuse_another_shops_exact_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); f=self.fixture(root)
+            f['writer'].state['sourceShopName']='another supplier'
+            with patch('mye_c_automation.watermark_discovery.wake'), patch(
+                    'mye_c_automation.global_styles.matches',side_effect=AssertionError('cross-store scan')):
+                _,result,text=self.invoke(root,f)
+            self.assertEqual(result['status'],'DISCOVERY_QUEUED',text)
+            self.assertEqual(result['discovery']['reason'],'NO_APPROVED_STYLE')
+            self.assertEqual(f['counters']['model_calls'],0)
+
+    def test_named_shop_matches_its_rules_before_model_review(self):
+        from mye_c_automation.global_styles import matches
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); f=self.fixture(root)
+            calls=[]
+            def observe(path,rules,**options):
+                calls.append((f['counters']['model_calls'],{r['source_store'] for r in rules}))
+                return matches(path,rules,**options)
+            with patch('mye_c_automation.local_watermark_pass.matches',side_effect=observe):
+                self.invoke(root,f,'--audit-only')
+            self.assertEqual(calls,[(0,{'fixture store'})]*3)
+
+    def test_detached_worker_can_wait_for_gateway_while_same_product_returns_again(self):
+        from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+        from threading import Event,Thread
+        from urllib.request import Request
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); f=self.fixture(root)
+            f['writer'].state.pop('sourceShopName')
+            entered=Event();release=Event()
+            class Gateway(BaseHTTPRequestHandler):
+                def log_message(self,*args):
+                    pass
+                def do_POST(handler):
+                    entered.set()
+                    release.wait(15)
+                    body=handler.rfile.read(int(handler.headers['Content-Length']))
+                    request=Request('http://localhost',data=body,headers={'Authorization':handler.headers['Authorization']})
+                    response=f['model'](request,10).read()
+                    handler.send_response(200)
+                    handler.send_header('Content-Length',str(len(response)))
+                    handler.end_headers()
+                    handler.wfile.write(response)
+            processes=[]
+            popen=subprocess.Popen
+            def launch(*args,**options):
+                child=popen(*args,**options)
+                processes.append(child)
+                return child
+            with ThreadingHTTPServer(('127.0.0.1',0),Gateway) as server:
+                thread=Thread(target=server.serve_forever,daemon=True)
+                thread.start()
+                profile=f['cfg']/'model.local.json'
+                profile.write_text(json.dumps(dict(json.loads(profile.read_bytes()),
+                    base_url=f'http://127.0.0.1:{server.server_port}/v1')))
+                try:
+                    with patch('mye_c_automation.watermark_discovery.subprocess.Popen',side_effect=launch):
+                        _,first,_=self.invoke(root,f)
+                        self.assertTrue(entered.wait(10))
+                        _,second,_=self.invoke(root,f)
+                        self.assertEqual(first['discovery']['result'],second['discovery']['result'])
+                        self.assertEqual(f['counters']['saves'],0)
+                finally:
+                    release.set()
+                    for child in processes:
+                        child.wait(timeout=20)
+                    server.shutdown()
+                    thread.join()
+            report=json.loads(Path(first['discovery']['result']).read_bytes())
+            self.assertEqual(report['status'],'COMPLETED',report)
+            self.assertEqual(report['reviewed'],3)
+            self.assertEqual(f['counters']['model_calls'],3)
+
     def fixture(self, root, *, seven=False, partial=False, preflight=False):
         cfg = root/'config'; cfg.mkdir()
         site = dict(base='https://fake/', user='synthetic', pwd='not-a-real-password')
         policy = json.loads(resource_path('config/automation.v2.example.json').read_text())
         policy.update(enabled=True, pid_allowlist=[1],
                       allow_snapshot_sku_rows=True, delete_decorated_composites=True)
-        if not (seven or preflight):
-            policy['trim_seven_main_before_audit'] = False
+        policy['trim_seven_main_before_audit'] = seven or preflight
+        policy['allow_main_excess_in_scheduled_audit'] = False
+        policy['allow_actions']['DELETE'] = True
         policy['allow_actions']['AI_REGENERATE'] = False
         # These fixtures mock image responses only; title integration has its
         # own full HTTP fixture and default-flow regression.
@@ -49,7 +146,7 @@ class ProcessWorkflowTests(unittest.TestCase):
             if n == 0: ImageDraw.Draw(im).text((18,748), 'STORE', fill='red')
             assets['https://fake/image/'+str(n)] = image_bytes(im)
         urls = list(assets)
-        product = dict(id=1, shopId=7, title='Synthetic toy', price=10, weight=.2, presale=True,
+        product = dict(id=1, shopId=7, sourceShopName='fixture store', title='Synthetic toy', price=10, weight=.2, presale=True,
                        status='READY_TO_PUBLISH', images=dict(main=urls[:], detail=urls[:], sku=urls[-2:]),
                        skus=[dict(skuId='a', skuName='no retail box', skuImageUrl=urls[-1], price=10),
                              dict(skuId='b', skuName='with retail box', skuImageUrl=urls[-1], price=20)],
@@ -88,7 +185,7 @@ class ProcessWorkflowTests(unittest.TestCase):
                     checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')})
             else:
                 dirty = actions.get(item['sha256']) == 'REMOVE_TEXT'
-                marks = [dict(kind='STORE_WATERMARK', owner='UNKNOWN', overlay_role='ADDED_WATERMARK',
+                marks = [dict(kind='STORE_WATERMARK', owner='THIRD_PARTY_STORE', overlay_role='ADDED_WATERMARK',
                     action='REMOVE_TEXT', bbox=[.01,.92,.14,.97], confidence=0., preserve_overlap_risk='LOW')] if dirty else []
                 value = observation(item, 'REVIEW' if item['sha256']==review else 'REMOVE_TEXT' if dirty else 'KEEP', watermarks=marks)
                 if item['sha256'] in transforms:value=transforms[item['sha256']](value)
@@ -99,36 +196,72 @@ class ProcessWorkflowTests(unittest.TestCase):
             return response
         result=dict(cfg=cfg, writer=writer, reader=reader, readers=readers, assets=assets,
                     counters=counters, original=original, events=events, model=open_model, image=open_image)
-        result.update(actions=actions,transforms=transforms)
+        result.update(actions=actions,transforms=transforms, approved_source=source)
         return result
 
     def invoke(self, root, f, *extra, url='https://fake/products/1', scheduled=False,
-               scheduled_resume=None, on_job_created=None, data_dir=None):
+               scheduled_resume=None, on_job_created=None, data_dir=None, review_final=False):
         from mye_c_automation.cli import main
         from mye_c_automation.execution_ledger import ExecutionLedger
+        from mye_c_automation import watermark_continuation, watermark_discovery
+        from mye_c_automation.one_command import process_product, _runtime_environment
         output=io.StringIO()
         def synthetic_lama(image, mask):
             import cv2
             return cv2.inpaint(image, mask, 3, cv2.INPAINT_TELEA)
-        with patch.dict(os.environ, {'MYEC_DATA_ROOT':str(root/'runtime')}), \
+        # Approve the known synthetic STORE sample explicitly and isolate the local registry.
+        source=f['approved_source'] if f['actions'].get(f['approved_source'])=='REMOVE_TEXT' else '0'*64
+        rules=[dict(source=source,status='active',style='dp-red',stamp=source,source_store='fixture store',
+                    bbox=[.015,.925,.09,.9625],source_only=True)]
+        with patch('mye_c_automation.global_styles.frozen',return_value=rules), patch.dict(os.environ, {'MYEC_DATA_ROOT':str(root/'runtime'),'MYEC_WATERMARK_LIBRARY':os.environ.get('MYEC_WATERMARK_LIBRARY',str(root/'watermark-library'))}), \
              patch('mye_c_automation.one_command._writer', return_value=f['writer']), \
              patch('mye_c_automation.one_command._reader', side_effect=f['reader']), \
              patch('mye_c_automation.ai_judge.client._open_model_request', side_effect=f['model']), \
              patch('mye_c_automation.image_repairs_v2.lama_torchscript', return_value=synthetic_lama), \
              patch('urllib.request.urlopen', side_effect=f['image']), \
              patch('mye_c_automation.execution_ledger.ExecutionLedger', side_effect=lambda:ExecutionLedger(root/'executions.sqlite')), \
+             patch.object(watermark_continuation, 'wake'), \
+             patch.object(watermark_continuation, 'shared_gate_root', return_value=root/'formal-gate'), \
+             (patch.object(watermark_discovery,'wake') if f['writer'].state.get('sourceShopName')=='fixture store' else contextlib.nullcontext()), \
              contextlib.redirect_stdout(output):
             os.environ.pop('VLM_API_KEY', None)
             if scheduled:
-                from mye_c_automation.one_command import process_product
                 result=process_product(url,config_dir=f['cfg'],data_dir=data_dir or root/'runtime',shop=7,
                                        scheduled_account='f'*64,resume=scheduled_resume,
-                                       on_job_created=on_job_created)
+                                       on_job_created=on_job_created if scheduled_resume else None)
                 print(json.dumps(result))
                 code=0
             else:
                 code=main(['process',url,'--config-dir',str(f['cfg']),'--data-root',str(root/'runtime'),*extra])
-        return code,json.loads(output.getvalue()),output.getvalue()
+            result=json.loads(output.getvalue())
+            if ticket:=result.get('formal_processing'):
+                # Run the real continuation under these synthetic site/model boundaries.
+                f['foreground']=dict(result=result,counters=dict(f['counters']))
+                def formal(*args, **kw):
+                    if on_job_created:
+                        record=kw['on_job_created']
+                        def created(job):
+                            record(job)
+                            on_job_created(job)
+                        kw['on_job_created']=created
+                    return process_product(*args,**kw)
+                with patch('mye_c_automation.one_command.process_product',side_effect=formal):
+                    watermark_continuation.drain(Path(ticket['queue']))
+                completion=json.loads(Path(ticket['result']).read_bytes())
+                self.assertIn('formal_result',completion)
+                result=completion['formal_result']
+                if not scheduled:
+                    from mye_c_automation.title_output import format_title_output, load_title_output
+                    result=format_title_output(result,load_title_output(f['cfg']))
+                self.assertNotIn('formal_processing',result)
+                if result.get('technical_status',result.get('status')) in {'APPLY_UNKNOWN','RESERVED','TRANSLATION_PENDING','STATUS_TRANSITION_UNVERIFIED'}:
+                    code=3
+            if review_final:
+                ticket=(result if 'final_review' in result else f['foreground']['result'])['final_review']
+                with _runtime_environment(f['cfg'],data_dir or root/'runtime'):
+                    watermark_discovery.drain(Path(ticket['queue']))
+                result['watermark_review']=json.loads(Path(ticket['result']).read_bytes())['watermark_review']
+        return code,result,json.dumps(result)
 
     def test_scheduled_partial_saves_verified_repair_and_title_without_advancing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -224,7 +357,7 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
             self.assertEqual(writer.state['status'],'PENDING')
 
-    def test_scheduled_legacy_main_excess_preserves_count_and_saves_approved_repair(self):
+    def test_scheduled_seven_main_preserves_count_and_saves_approved_repair(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);f=self.fixture(root,seven=True)
             policy_path=f['cfg']/'automation.local.json'
@@ -232,13 +365,40 @@ class ProcessWorkflowTests(unittest.TestCase):
             policy['trim_seven_main_before_audit']=False
             policy_path.write_text(json.dumps(policy))
             state=f['writer'].state;state['status']='PENDING'
+            f['writer'].advance_to_image_generation=lambda pid,status:state.update(status=status)
             original=state['images']['main'][:]
             _,result,text=self.invoke(root,f,scheduled=True)
-            self.assertEqual(result['status'],'PARTIALLY_AUTO_FIXED',text)
-            self.assertEqual(state['status'],'PENDING')
+            self.assertEqual(result['status'],'AUTO_VERIFIED',text)
+            self.assertEqual(result['technical_status'],'AUTO_VERIFIED',text)
+            self.assertEqual(state['status'],'EDITING')
             self.assertEqual(state['images']['main'][1:],original[1:])
             self.assertNotEqual(state['images']['main'][0],original[0])
             self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
+
+    def test_scheduled_accepts_seven_main_even_with_old_policy_setting_false(self):
+        for missing_detail in (False, True):
+            with self.subTest(missing_detail=missing_detail), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                fixture = self.fixture(root, seven=True)
+                policy_path = fixture['cfg'] / 'automation.local.json'
+                policy = json.loads(policy_path.read_text())
+                policy.update(allow_main_excess_in_scheduled_audit=False, trim_seven_main_before_audit=False)
+                policy['allow_actions']['DELETE'] = False
+                policy_path.write_text(json.dumps(policy))
+                state = fixture['writer'].state
+                state['status'] = 'PENDING'
+                if missing_detail:
+                    state['images']['detail'] = []
+                original = copy.deepcopy(state['images'])
+                fixture['actions'].clear()
+                fixture['writer'].advance_to_image_generation = lambda pid, status: state.update(status=status)
+                _, result, text = self.invoke(root, fixture, scheduled=True)
+                self.assertEqual(result['status'], 'DEFERRED' if missing_detail else 'CLEAN', text)
+                reasons = [reason for item in result['deferred_items'] for reason in item['reasons']]
+                self.assertEqual(reasons, ['EXISTING_IMAGE_STRUCTURE_REQUIRES_REVIEW'] if missing_detail else [])
+                self.assertEqual(state['images'], original)
+                self.assertEqual(fixture['counters']['saves'], 0)
+                self.assertEqual(state['status'], 'PENDING' if missing_detail else 'EDITING')
 
     def test_scheduled_empty_sku_pool_only_blocks_when_a_row_has_no_image(self):
         for missing_ref in (False, True):
@@ -279,6 +439,32 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual(state['skus'][0]['skuImageUrl'],'https://fake/upload/1')
             self.assertEqual(state['images']['sku'],[])
             self.assertEqual(state['status'],'EDITING')
+
+    def test_title_recovery_distinguishes_server_clear_from_unrelated_drift(self):
+        from mye_c_automation.workflow_runner import _title_translation_cleared_on_readback
+
+        before = dict(titleEn='old title', titleTranslationZh='existing translation', price=12)
+        expected = dict(before, titleEn='new title')
+        observed = dict(expected, titleTranslationZh=None)
+        plan = dict(automation={'actions': ['TITLE_REWRITE']}, desired={'titleEn': 'new title'})
+        self.assertTrue(_title_translation_cleared_on_readback(plan, before, expected, observed))
+        self.assertFalse(_title_translation_cleared_on_readback(plan, before, expected, dict(observed, price=13)))
+        self.assertFalse(_title_translation_cleared_on_readback(plan, before, expected, dict(observed, titleEn='wrong title')))
+
+    def test_preflight_recovery_recognizes_only_retained_main_backfill(self):
+        from mye_c_automation.main_preprocessing import retained_main_sku_backfills
+
+        first, retained = 'https://fake/first', 'https://fake/retained'
+        expected = {'images': {'main': [retained]},
+                    'skus': [{'skuId': 'a', 'skuImageUrl': None, 'price': 5}]}
+        observed = copy.deepcopy(expected)
+        observed['skus'][0]['skuImageUrl'] = retained
+        plan = {'post_actions': {'main_reference_cleanup': {'removed_url': first}}}
+        self.assertEqual(retained_main_sku_backfills(expected, observed, plan), [0])
+        observed['skus'][0]['price'] = 8
+        self.assertEqual(retained_main_sku_backfills(expected, observed, plan), [])
+        observed['skus'][0].update(price=5, skuImageUrl='https://fake/unrelated')
+        self.assertEqual(retained_main_sku_backfills(expected, observed, plan), [])
 
     def test_scheduled_first_main_preflight_runs_once_and_recovers_lost_save(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -360,6 +546,10 @@ class ProcessWorkflowTests(unittest.TestCase):
     def test_url_command_repairs_assigns_saves_and_independently_reads_without_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);f=self.fixture(root);code,result,text=self.invoke(root,f)
+            foreground=f['foreground']
+            self.assertEqual(foreground['result']['status'],'FINAL_REVIEW_QUEUED')
+            self.assertEqual(tuple(foreground['counters'][k] for k in ('saves','uploads','model_calls')),(0,0,0))
+            self.assertNotEqual(result['job_id'],foreground['result']['job_id'])
             self.assertEqual(code,0,text);self.assertEqual(result['status'],'AUTO_VERIFIED',text)
             self.assertEqual(f['counters']['saves'],1);self.assertEqual(f['counters']['uploads'],1)
             self.assertTrue(result['independent_verification']['ok'])
@@ -447,6 +637,48 @@ class ProcessWorkflowTests(unittest.TestCase):
             self.assertEqual(f['writer'].state['status'],'EDITING')
             self.assertEqual(f['counters']['saves'],0)
 
+    def test_status_readback_accepts_only_identical_generated_footer_images(self):
+        for same_bytes in (True, False):
+            with self.subTest(same_bytes=same_bytes), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                fixture = self.fixture(root)
+                state = fixture['writer'].state
+                state['status'] = 'PENDING'
+                original = 'https://fake/footer'
+                moved = 'https://fake/hosted-footer'
+                photo = state['images']['main'][0]
+                fixture['assets'][original] = fixture['assets'][photo]
+                fixture['assets'][moved] = fixture['assets'][photo if same_bytes else state['images']['main'][1]]
+                blocks = json.loads(state['descriptionJson'])
+                blocks[-1] = dict(type='image', images=[{'url': original}], shopFooter=True,
+                                  generatedBy='INGEST_POST_PROCESS', generatedRole='SHOP_FOOTER')
+                state['descriptionJson'] = json.dumps(blocks)
+
+                def advance(pid, status):
+                    state['status'] = status
+                    description = json.loads(state['descriptionJson'])
+                    description[-1]['images'][0]['url'] = moved
+                    state['descriptionJson'] = json.dumps(description)
+
+                fixture['writer'].advance_to_image_generation = advance
+                _, result, text = self.invoke(root, fixture, scheduled=True)
+                self.assertEqual(result['product_status_transition']['status'],
+                                 'VERIFIED' if same_bytes else 'UNVERIFIED', text)
+
+    def test_status_readback_accepts_completed_cover_when_original_images_remain(self):
+        from mye_c_automation.workflow_runner import _matches_status_readback
+
+        originals = ['https://fake/main', 'https://fake/second']
+        cover = 'https://fake/cover'
+        expected = dict(status='EDITING', descriptionJson='[]', mainImageCutouts={},
+                        images=dict(main=originals, detail=originals, ai=[], scene=[]))
+        observed = dict(expected, status='READY_TO_PUBLISH',
+                        mainImageCutouts={originals[0]: 'https://fake/cutout'},
+                        images=dict(expected['images'], main=[cover, *originals], ai=[cover], scene=[cover]))
+        self.assertTrue(_matches_status_readback(expected, observed, None))
+        observed['images']['main'].pop()
+        self.assertFalse(_matches_status_readback(expected, observed, None))
+
     def test_status_write_uncertainty_resumes_with_readback_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);f=self.fixture(root)
@@ -497,7 +729,8 @@ class ProcessWorkflowTests(unittest.TestCase):
             reader=f['reader']
             def stale_readback(config):
                 client=reader(config)
-                if len(f['readers'])==2:
+                if f['counters']['saves']==1 and not f.get('stale_readback_sent'):
+                    f['stale_readback_sent']=True
                     client.product=lambda pid: copy.deepcopy(f['original'])
                 return client
             f['reader']=stale_readback
@@ -518,6 +751,84 @@ class ProcessWorkflowTests(unittest.TestCase):
             root=Path(tmp);f=self.fixture(root,partial=True);code,result,text=self.invoke(root,f)
             self.assertEqual(code,0,text);self.assertEqual(result['status'],'PARTIALLY_AUTO_FIXED')
             self.assertGreater(result['deferred_count'],0);self.assertFalse(result['whole_product_clean'])
+
+    def test_manual_workflow_saves_repair_with_seven_main_and_reads_it_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root,seven=True)
+            policy_path=f['cfg']/'automation.local.json'
+            policy=json.loads(policy_path.read_text())
+            policy['trim_seven_main_before_audit']=False
+            policy['allow_actions']['DELETE']=False
+            policy_path.write_text(json.dumps(policy))
+            code,result,text=self.invoke(root,f)
+            self.assertEqual(code,0,text)
+            self.assertEqual(result['status'],'AUTO_VERIFIED',text)
+            self.assertTrue(result['independent_verification']['ok'])
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
+            main=f['writer'].state['images']['main']
+            self.assertEqual(len(main),7)
+            self.assertNotEqual(main[0],f['original']['images']['main'][0])
+            self.assertEqual(main[1:],f['original']['images']['main'][1:])
+            report=json.loads((Path(result['evidence_directory'])/'full_audit_report.json').read_text(encoding='utf-8'))
+            self.assertNotIn('main_count_1_to_6',[row['rule'] for row in report['global_checks']])
+
+    def test_unknown_watermark_is_queued_while_independent_repair_saves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root)
+            url='https://fake/image/1'
+            original=f['assets'][url]
+            digest=hashlib.sha256(original).hexdigest()
+            def discover(value):
+                value['overlay_scan']=dict(status='PRESENT',regions=[dict(bbox=[.21,.12,.36,.17],content_type='TEXT')])
+                return value
+            f['transforms'][digest]=discover
+            with patch.dict(os.environ,{'MYEC_WATERMARK_REVIEW_IN_SUMMARY':'1'}), \
+                 patch('mye_c_automation.watermark_events.discovered') as popup:
+                code,result,output=self.invoke(root,f,review_final=True)
+            self.assertEqual(code,0,output)
+            self.assertEqual(result['status'],'PARTIALLY_AUTO_FIXED',output)
+            self.assertEqual(len(result['watermark_review']['pending_style_ids']),1)
+            self.assertTrue(result['independent_verification']['ok'])
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(1,1))
+            self.assertEqual(f['writer'].state['images']['main'][1],url)
+            self.assertEqual(f['writer'].state['images']['detail'][1],url)
+            self.assertEqual(f['assets'][url],original)
+            popup.assert_not_called()
+
+    def test_rejected_confirmed_watermark_keeps_pending_product_in_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture=self.fixture(root)
+            product=fixture['writer'].state
+            product['status']='PENDING'
+            fixture['writer'].advance_to_image_generation=lambda *_:self.fail('advanced with a residual watermark')
+            with patch('mye_c_automation.visual_quality.VisualQualityInspector.inspect_v2',
+                       return_value=dict(ok=False,quality_status='FAIL_IDENTITY')):
+                _,result,text=self.invoke(root,fixture)
+            self.assertIn(result['status'],{'DEFERRED','PARTIALLY_AUTO_FIXED'},text)
+            self.assertFalse(result['whole_product_clean'])
+            self.assertTrue(any('KNOWN_WATERMARK_REMAINS' in row['reasons'] for row in result['deferred_items']))
+            self.assertEqual(result['watermark_publication'][fixture['approved_source']],'ORIGINAL_VERIFIED')
+            self.assertEqual(product['status'],'PENDING')
+            self.assertEqual(fixture['counters']['uploads'],0)
+
+    def test_read_only_audit_keeps_unknown_watermarks_and_queue_empty(self):
+        from mye_c_automation.watermark_library import list_samples
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=self.fixture(root)
+            f['approved_source']='unmatched'
+            library=root/'watermark-library'
+            with patch.dict(os.environ,{'MYEC_WATERMARK_LIBRARY':str(library)}):
+                code,first,text=self.invoke(root,f,'--audit-only',review_final=True)
+                self.assertEqual(code,0,text)
+                self.assertEqual(first['watermark_review']['added'],0)
+                self.assertNotIn('review_table',first['watermark_review'])
+                self.assertEqual(list_samples()['samples'],[])
+                code,second,text=self.invoke(root,f,'--audit-only',review_final=True)
+                self.assertEqual(code,0,text)
+                self.assertEqual(second['watermark_review']['added'],0)
+                self.assertEqual(second['watermark_review']['pending'],first['watermark_review']['pending'])
+            self.assertEqual(f['counters']['saves'],0)
+            self.assertEqual(f['counters']['uploads'],0)
 
     def test_audit_only_never_runs_preflight_upload_or_save(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -664,7 +975,7 @@ class ProcessWorkflowTests(unittest.TestCase):
             result=json.loads(output.getvalue());self.assertEqual(code,0,output.getvalue())
             self.assertTrue(result['checks']['model_api_key_present']);self.assertNotIn('fake-key',output.getvalue())
 
-    def test_url_entry_prefers_existing_same_photo_without_uploading(self):
+    def test_url_entry_keeps_unapproved_mark_even_when_a_twin_exists(self):
         import numpy as np
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);f=self.fixture(root)
@@ -683,9 +994,9 @@ class ProcessWorkflowTests(unittest.TestCase):
             f['transforms'][sha]=banner
             code,result,text=self.invoke(root,f);self.assertEqual(code,0,text)
             self.assertEqual(result['status'],'AUTO_VERIFIED',text);self.assertEqual(f['counters']['uploads'],0)
-            self.assertEqual(f['writer'].state['images']['main'][0],'https://fake/image/1')
-            self.assertEqual(f['writer'].state['images']['detail'][0],'https://fake/image/1')
-            self.assertIn('https://fake/image/1',f['writer'].state['descriptionJson'])
+            self.assertEqual(f['writer'].state['images']['main'][0],'https://fake/image/0')
+            self.assertEqual(f['writer'].state['images']['detail'][0],'https://fake/image/0')
+            self.assertIn('https://fake/image/0',f['writer'].state['descriptionJson'])
 
     def test_url_entry_uses_actual_box_photo_when_available(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -698,3 +1009,33 @@ class ProcessWorkflowTests(unittest.TestCase):
             code,result,text=self.invoke(root,f);self.assertEqual(code,0,text)
             skus=f['writer'].state['skus'];self.assertEqual(skus[1]['skuImageUrl'],'https://fake/image/2')
             self.assertNotEqual(skus[0]['skuImageUrl'],skus[1]['skuImageUrl'])
+
+
+class MainPreflightReadbackTests(unittest.TestCase):
+    def test_only_cutout_records_for_deleted_main_images_may_disappear(self):
+        from mye_c_automation.main_preprocessing import FIELD, preflight_readback_matches
+
+        plan = {"post_actions": {FIELD: {"removed_url": "deleted", "reference_urls": ["deleted", "alias"]}}}
+        expected = {
+            "images": {"main": ["remaining"]},
+            "mainImageCutouts": {"deleted": {"x": 1}, "alias": {"x": 2}, "remaining": {"x": 3}},
+            "status": "PENDING",
+            "updatedAt": "before",
+        }
+        observed = copy.deepcopy(expected)
+        observed["updatedAt"] = "after"
+        del observed["mainImageCutouts"]["deleted"]
+        self.assertTrue(preflight_readback_matches(expected, observed, plan))
+
+        for changed in ("remaining", "status", "deleted"):
+            with self.subTest(changed=changed):
+                mismatch = copy.deepcopy(observed)
+                if changed == "remaining":
+                    del mismatch["mainImageCutouts"]["remaining"]
+                elif changed == "status":
+                    mismatch["status"] = "EDITING"
+                else:
+                    mismatch["mainImageCutouts"]["deleted"] = {"x": 9}
+                self.assertFalse(preflight_readback_matches(expected, mismatch, plan))
+
+        self.assertIn("deleted", expected["mainImageCutouts"])

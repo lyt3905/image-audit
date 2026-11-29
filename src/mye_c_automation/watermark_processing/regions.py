@@ -60,9 +60,10 @@ class WatermarkRegionManager:
                     group['bounds']=joined;group['roi']=extend(joined);selected=group;break
             if selected is None:
                 selected=dict(region_id='roi-'+str(len(regions)),group_id=mark['group_id'],bounds=b,roi=roi,
-                    tiled='tile_roi' in row,instance_ids=[],marks=[],mask=np.zeros((h,w),np.uint8))
+                    tiled='tile_roi' in row,edge_recovered=True,instance_ids=[],marks=[],mask=np.zeros((h,w),np.uint8))
                 regions.append(selected)
             selected['instance_ids'].append(mark['watermark_id']);selected['marks'].append(mark)
+            selected['edge_recovered'] &= row.get('mask_plan',{}).get('strategy')=='EDGE_RECOVERED_TEXT'
             selected['mask']=np.maximum(selected['mask'],row['mask'])
         return regions
 

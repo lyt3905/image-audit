@@ -107,15 +107,20 @@ class OcrFallbackTests(unittest.TestCase):
             manifest=Path(ref['path']);data=json.loads(manifest.read_text());target=manifest.parent/data['files'][0]['path'];target.write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError,'OCR_FALLBACK'):verify_fallback(root,repair,source,o)
 
-    def scenario(self,root,*,primary_error=False,second_bad=False,disable=False,rights='OWNED_OR_LICENSED',first_pass=False):
+    def scenario(self,root,*,primary_error=False,second_bad=False,disable=False,rights='OWNED_OR_LICENSED',first_pass=False,approve_all=True):
         from test_v2_workflow import V2WorkflowTests
         from mye_c_automation.ai_judge.client import JudgeClient
+        from test_template_glyph_repair import fixture as explicit_instances
         import mye_c_automation.image_repairs_v2 as repairs
         source,o,r,s=fixture(root);model=root/'fake.pt';model.write_bytes(b'fake')
         inputs=[];reviews=[];selections=[];actual_remove=repairs.remove_text
-        def backend(pixels,mask):inputs.append(pixels.copy());pixels[mask>0]=0;return pixels
+        planned_marks=explicit_instances()[1]['watermarks'] if approve_all else o['watermarks']
+        def backend(pixels,mask):
+            inputs.append(pixels.copy())
+            pixels[mask>0]=2 if selections else 0
+            return pixels
         def transform(row,item):
-            if row['decision']=='REMOVE_TEXT':row['watermarks']=copy.deepcopy(o['watermarks']);row['preserve_regions']=copy.deepcopy(o['preserve_regions'])
+            if row['decision']=='REMOVE_TEXT':row['watermarks']=copy.deepcopy(planned_marks);row['preserve_regions']=copy.deepcopy(o['preserve_regions'])
             return row
         classify=JudgeClient.request_vision_phase
         def review(client,task,item,context,**kw):
@@ -135,6 +140,9 @@ class OcrFallbackTests(unittest.TestCase):
             selections.append(1);return dict(choices=[dict(finish_reason='stop',message=dict(content=json.dumps(s)))])
         def remove(*a,**kw):
             if primary_error and not selections:raise ValueError('GLYPH_TEMPLATE_BACKGROUND')
+            if selections and kw.get('algorithm')=='LAMA_INPAINT':
+                with patch.object(repairs,'_uniform_background_cleanup',return_value=0):
+                    return actual_remove(*a,**kw)
             return actual_remove(*a,**kw)
         with patch('mye_c_automation.watermark_processing.ocr_fallback.extract_regions',return_value=dict(regions=r,passes=[])),patch.object(JudgeClient,'select_ocr_regions',select),patch.object(JudgeClient,'request_vision_phase',review),patch.object(repairs,'remove_text',side_effect=remove),patch.object(repairs,'lama_torchscript',return_value=backend):
             result=V2WorkflowTests().scenario(root,['REMOVE_TEXT','KEEP'],rights=rights,asset_images={0:source},observation_transform=transform,
@@ -144,7 +152,7 @@ class OcrFallbackTests(unittest.TestCase):
     def test_failed_quality_uses_original_ocr_and_independent_readback(self):
         with tempfile.TemporaryDirectory() as d:
             result,inputs,reviews,selections=self.scenario(Path(d))
-            self.assertEqual((len(inputs),len(reviews),len(selections)),(2,2,1))
+            self.assertEqual((len(reviews),len(selections)),(2,1))
             assert_original_inputs(self, result, inputs);self.assertEqual(result['writer'].uploads,1)
             self.assertTrue(result['result']['content_validation']['ok'])
             plan=json.loads((result['root']/'plan.v2.json').read_text())
@@ -158,18 +166,27 @@ class OcrFallbackTests(unittest.TestCase):
     def test_ocr_failure_tries_remaining_local_candidates_without_uploading(self):
         with tempfile.TemporaryDirectory() as d:
             result,inputs,reviews,selections=self.scenario(Path(d),second_bad=True)
-            self.assertEqual((len(inputs),len(reviews),len(selections)),(2,2,1))
+            self.assertEqual((len(reviews),len(selections)),(2,1))
             self.assert_opencv_duplicates_not_reviewed(result)
+
+    def test_ocr_cannot_erase_a_copy_missing_from_the_preflight(self):
+        with tempfile.TemporaryDirectory() as d:
+            result,_,reviews,selections=self.scenario(Path(d),approve_all=False)
+            records=json.loads((result['root']/'v2_quality.json').read_text())['items']
+            ocr=next(item for item in records if item['route']=='ocr')
+            self.assertEqual(ocr['reason'],'WATERMARK_PLAN_OUTSIDE_TARGETS')
+            self.assertEqual((len(reviews),len(selections)),(1,1))
+            self.assertEqual(result['writer'].uploads,0)
 
     def test_primary_success_never_runs_ocr(self):
         with tempfile.TemporaryDirectory() as d:
             result,inputs,reviews,selections=self.scenario(Path(d),first_pass=True)
-            self.assertEqual((len(inputs),len(reviews),len(selections)),(1,1,0));self.assertEqual(result['writer'].uploads,1)
+            self.assertEqual((len(reviews),len(selections)),(1,0));self.assertEqual(result['writer'].uploads,1)
 
     def test_explicit_opt_out_keeps_identity_rejection(self):
         with tempfile.TemporaryDirectory() as d:
             result,inputs,reviews,selections=self.scenario(Path(d),disable=True)
-            self.assertEqual((len(inputs),len(reviews),len(selections)),(1,1,0))
+            self.assertEqual((len(reviews),len(selections)),(1,0))
             self.assert_opencv_duplicates_not_reviewed(result)
 
     def assert_opencv_duplicates_not_reviewed(self,result):

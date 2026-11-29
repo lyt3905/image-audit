@@ -55,7 +55,11 @@ class VerticalTests(unittest.TestCase):
    with self.assertRaises(FileExistsError):executor.execute(plan,confirmation)
    self.assertEqual(writer.calls,1)
 
- def test_T10_excess_main_images_fail_delivery(self):
+ def test_T10_delivery_accepts_seven_main_images_but_requires_one(self):
   from mye_c_automation.check import verify_snapshot
-  result=verify_snapshot({'id':1,'shopId':7,'status':'PENDING','images':{'main':['a']*7,'detail':['a'],'sku':['a']}})
+  product={'id':1,'shopId':7,'status':'PENDING','images':{'main':[f'https://fake/{i}' for i in range(7)],'detail':['a'],'sku':['a']}}
+  result=verify_snapshot(product)
+  self.assertTrue(result['ok']);self.assertTrue(result['checks']['main_count'])
+  product['images']['main']=[]
+  result=verify_snapshot(product)
   self.assertFalse(result['ok']);self.assertFalse(result['checks']['main_count'])

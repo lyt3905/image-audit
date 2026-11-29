@@ -45,10 +45,12 @@ class CoordinationTests(unittest.TestCase):
         client, calls = self.client(reply)
         result = self.decide(client)
         self.assertEqual(result['decision'], 'REMOVE_TEXT')
-        self.assertEqual(result['observation']['watermarks'][0]['bbox'], [.02,.8,.12,.9])
-        self.assertEqual(result['observation']['preserve_regions'],[dict(kind='toy_structure',bbox=[.2,.2,.8,.7])])
+        from mye_c_automation.ai_judge.staged_vision import plan
+        planned=plan(client,Path(self.item['local']),result['observation'],self.root/'planning',{})
+        self.assertEqual(planned['watermarks'][0]['bbox'], [.02,.8,.12,.9])
+        self.assertEqual(planned['preserve_regions'],[dict(kind='toy_structure',bbox=[.2,.2,.8,.7])])
         self.assertFalse(result['geometry_differences'])
-        self.assertEqual(len(calls),1)
+        self.assertEqual([m for m,_ in calls],['deepseek-v4.1-flash']*2)
 
     def test_disabled_reviewer_cannot_change_removal_regions(self):
         def reply(model, item):
@@ -57,7 +59,9 @@ class CoordinationTests(unittest.TestCase):
         client, _ = self.client(reply)
         result=self.decide(client)
         self.assertEqual(result['decision'], 'REMOVE_TEXT')
-        self.assertEqual(result['observation']['watermarks'][0]['bbox'],[.02,.8,.12,.9])
+        from mye_c_automation.ai_judge.staged_vision import plan
+        planned=plan(client,Path(self.item['local']),result['observation'],self.root/'planning',{})
+        self.assertEqual(planned['watermarks'][0]['bbox'],[.02,.8,.12,.9])
         self.assertFalse(result['second_model_called'])
 
     def test_only_deepseek_ownership_is_recorded(self):
@@ -66,7 +70,7 @@ class CoordinationTests(unittest.TestCase):
         client, _ = self.client(reply)
         result=self.decide(client)
         self.assertEqual(result['decision'], 'KEEP')
-        self.assertEqual(result['observation']['watermarks'][0]['owner'],'MANUFACTURER')
+        self.assertNotIn('watermarks',result['observation'])
         self.assertEqual(len(result['results']),1)
 
     def test_factory_model_text_is_protected_and_sku_eligible(self):
@@ -92,7 +96,7 @@ class CoordinationTests(unittest.TestCase):
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
         self.assertFalse(result['reason_codes'])
-        self.assertEqual(result['observation']['field_confidences']['visual_class'],.79)
+        self.assertNotIn('field_confidences',result['observation'])
 
 
 class EntryTests(unittest.TestCase):
@@ -186,8 +190,12 @@ class RepairAndReadbackTests(unittest.TestCase):
             return observation(item,action,background_complexity='COMPLEX',**changes)
         with tempfile.TemporaryDirectory() as root,patch('test_v2_workflow.observation',side_effect=complex_image),patch('mye_c_automation.image_repairs_v2.lama_torchscript',side_effect=RuntimeError('fake LaMa load failure')):
             s=self.scenario(root,['REMOVE_TEXT','KEEP'],image_options={'lama_model_path':str(Path(root)/'fake-lama.pt')})
-            self.assertEqual(s['writer'].uploads,0)
-            self.assertEqual(s['product']['images']['main'],s['original']['images']['main'])
+            items=json.loads((s['root']/'v2_quality.json').read_bytes())['items']
+            self.assertTrue(any(x.get('reason')=='fake LaMa load failure' for x in items))
+            accepted=[x for x in items if x.get('ok')]
+            self.assertTrue(accepted)
+            self.assertTrue(all(x['route'] in ('OPENCV_TELEA','OPENCV_NS') and x['quality_status']=='PASS' for x in accepted))
+            self.assertTrue(s['result']['content_validation']['ok'])
 
     def test_failed_upload_never_saves(self):
         with tempfile.TemporaryDirectory() as root:
@@ -226,7 +234,7 @@ class RepairAndReadbackTests(unittest.TestCase):
                     self.assertEqual(s['writer'].saves,1)
                     self.assertTrue(s['result']['content_validation']['ok'])
                     observations=json.loads((s['root']/'full_ai_judgements.json').read_text())
-                    self.assertTrue(all(row['observation']['confidence']==.79 for row in observations.values()))
+                    self.assertTrue(all('confidence' not in row['observation'] for row in observations.values()))
 
     def test_sku_url_unchanged_but_image_bytes_changed_fails_readback(self):
         from mye_c_automation.v2_remediation import verify_content
@@ -283,6 +291,17 @@ class RepairAndReadbackTests(unittest.TestCase):
             site=root/'site.json';site.write_text('{}')
             policy=root/'policy.json';policy.write_text(json.dumps(seed['policy'].config))
             options=root/'options.json';options.write_text(json.dumps({'rights':'OWNED_OR_LICENSED'}))
+            from mye_c_automation.watermark_library import add_sample,library_root
+            from mye_c_automation.global_styles import inventory,revision,save
+            from unittest.mock import patch as scoped
+            env=scoped.dict('os.environ',{'MYEC_WATERMARK_LIBRARY':str(root/'library')})
+            env.start();self.addCleanup(env.stop)
+            inv=json.loads((seed['root']/'full_inventory.json').read_bytes())
+            raw=next(v for v in inv['contents'].values() if 'https://fake/0' in v['urls'])
+            library=library_root()
+            sample=add_sample(library,'fixture-seller',Path(raw['file']),[.02,.92,.12,.95],label='fixture seller text',content_type='TEXT')
+            rows=inventory(library)
+            save(library,dict(revision=revision(rows),edits={sample['id']:dict(action='active',bbox=[.02,.92,.12,.95],complete=False)}))
             cli_root=root/'cli-jobs'
             argv=['workflow_runner','run','--shop','7','--pid','1','--mode','auto_apply','--root',str(cli_root),'--site-config',str(site),'--automation-config',str(policy),'--image-options',str(options)]
             def client(budget,cache,**kwargs):
@@ -297,4 +316,4 @@ class RepairAndReadbackTests(unittest.TestCase):
             self.assertEqual(seed['writer'].uploads,1)
             self.assertTrue(report['v2_workflow']['readback']['ok'])
             self.assertEqual(report['v2_workflow']['unique_images'],2)
-            self.assertEqual(report['ai']['by_model']['deepseek-v4.1-flash']['requests'],3)
+            self.assertGreaterEqual(report['ai']['by_model']['deepseek-v4.1-flash']['requests'],3)

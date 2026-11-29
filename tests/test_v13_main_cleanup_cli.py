@@ -61,12 +61,15 @@ class MainCleanupCliTests(unittest.TestCase):
             self.assertEqual((writer.uploads,writer.saves),(0,1))
             self.assertEqual(self.read(path,'state.json')['state'],'CONTENT_REVIEW_REQUIRED')
 
-    def test_rollback_cli_refuses_reintroducing_seven_main_images_without_writing(self):
+    def test_rollback_cli_can_preview_restoring_seven_main_images_without_writing(self):
         with tempfile.TemporaryDirectory() as root:
             writer,path,_,error=test_v13_account_cli.AccountCliTests().execute(root,case='cleanup_safe')
             self.assertIsNone(error,repr(error))
             args=['mye_c_automation.workflow_runner.py','rollback-preview','--job',path.name,'--site-config',str(Path(root)/'site.json'),'--root',str(path.parent)]
-            with patch('sys.argv',args),patch('mye_c_automation.site_client._SiteTransport',return_value=writer),contextlib.redirect_stdout(io.StringIO()),self.assertRaisesRegex(ValueError,'ROLLBACK_TARGET_INVALID'):
+            with patch('sys.argv',args),patch('mye_c_automation.site_client._SiteTransport',return_value=writer),contextlib.redirect_stdout(io.StringIO()):
                 workflow_runner.main()
+            preview=self.read(path,'rollback.preview.json')
+            self.assertTrue(preview['read_only'])
+            self.assertIn('images',preview['restore_fields'])
             self.assertEqual((writer.uploads,writer.saves),(0,1))
             self.assertEqual(len(writer.product(1)['images']['main']),6)

@@ -4,10 +4,10 @@ from pathlib import Path
 from mye_c_automation.candidate_quality import sha256
 from mye_c_automation.product_state import canonical_state_hash
 
-def verify(root,row,product):
+def verify(root,row,product,*,watermark_memo=None):
     if row.get('v2_contract'):
         from mye_c_automation.v2_remediation import verify as verify_v2
-        return verify_v2(root,row,product)
+        return verify_v2(root,row,product,watermark_memo=watermark_memo)
     root=Path(root)
     def read(name):return json.loads((root/name).read_text(encoding='utf-8'))
     if row['action'] in {'TITLE_REWRITE','SKU_ASSIGN','BRAND_CODE'}:

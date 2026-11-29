@@ -8,9 +8,83 @@ from mye_c_automation.candidate_quality import sha256
 from mye_c_automation.job_manager import atomic_json
 from mye_c_automation.product_state import canonical_state_hash
 
+def _watermark_execution_observation(observation,job):
+    """Keep the sealed audit intact and ignore automatic protection geometry in new jobs."""
+    if job.get('watermark_geometry')!='library_keep_only':
+        return observation
+    from mye_c_automation.ai_judge.image_action_decision import mark_disposition
+
+    marks=[mark for mark in observation.get('watermarks',[]) if
+           mark_disposition(mark)=='REMOVABLE' or
+           (mark.get('action')=='KEEP' and mark.get('watermark_id','').startswith('LIBRARY_'))]
+    execution=dict(observation,watermarks=marks,preserve_regions=[])
+    # The specialized translucent route requires an automatic foreground box.
+    execution.pop('translucent_text',None)
+    return execution
+
+
+def _has_watermark_protection(observation):
+    return bool(observation.get('preserve_regions') or any(
+        mark['action']=='KEEP' for mark in observation.get('watermarks',[])))
+
+
+def _frozen_protection(observation,repair):
+    from mye_c_automation.watermark_processing.translucent import ALGORITHM
+    if repair.get('algorithm')==ALGORITHM:
+        # The specialized route separately verifies its refined foreground
+        # edges. Explicit retained text and logos still use sealed geometry.
+        return dict(observation,preserve_regions=[region for region in observation['preserve_regions']
+                                                 if region['kind']!='PRODUCT_FOREGROUND'])
+    return observation
+
+
+def _check_watermark_scope(source,candidate,observation,*,residual=False):
+    """Check actual edits against sealed targets and bounded glyph refinement."""
+    import numpy as np
+    from PIL import Image
+    from mye_c_automation.ai_judge.image_action_decision import region
+
+    with Image.open(source) as image:
+        before=np.array(image.convert('RGBA'))
+    with Image.open(candidate) as image:
+        after=np.array(image.convert('RGBA'))
+    if before.shape!=after.shape:
+        raise ValueError('WATERMARK_PLAN_OUTSIDE_TARGETS')
+    height,width=before.shape[:2]
+    allowed=np.zeros((height,width),np.uint8)
+    for mark in observation['watermarks']:
+        if mark['action']!='REMOVE_TEXT':
+            continue
+        points=np.minimum(np.array(region(mark))*[width,height],[width-1,height-1]).astype(np.int32)
+        (left,top),(right,bottom)=points.min(axis=0),points.max(axis=0)
+        dx=dy=2
+        if mark['content_type']=='TEXT' and not residual:
+            dx=max(2,min(round(.12*width),max(round(.25*(right-left)),2*(bottom-top))))
+            dy=max(2,min(round(.06*height),round(.75*(bottom-top))))
+        if 'bbox' in mark:
+            cv2.rectangle(allowed,(left-dx,top-dy),(right+dx,bottom+dy),1,-1)
+        else:
+            part=np.zeros_like(allowed)
+            cv2.fillPoly(part,[points],1)
+            expanded=cv2.dilate(part,np.ones((2*dy+1,2*dx+1),np.uint8))
+            np.maximum(allowed,expanded,out=allowed)
+    if np.any(before[allowed==0]!=after[allowed==0]):
+        raise ValueError('WATERMARK_PLAN_OUTSIDE_TARGETS')
+
+
+def _confirmed_twin_scope(source,candidate,entry,candidate_entry):
+    if (entry['decision']!='REMOVE_TEXT' or entry.get('overlay_review_reason') or
+            candidate_entry['decision']!='KEEP' or (candidate_entry.get('overlay_scan') or {}).get('status')!='NONE'):
+        raise ValueError('GLOBAL_STYLE_TWIN_NOT_AUTHORIZED')
+    _check_watermark_scope(source,candidate,{'watermarks':entry['regional_decisions']})
+
+
 def verify_audit(root,job):
     root=Path(root);read=lambda n:json.loads((root/n).read_text(encoding='utf-8'))
     manifest=read('full_audit_evidence_manifest.json')
+    if (root/'watermark_preflight.json').exists() and not any(
+            ref['path']=='watermark_preflight.json' for ref in manifest['files']):
+        raise ValueError('WATERMARK_PREFLIGHT_UNBOUND')
     for ref in manifest['files']:
         path=(root/ref['path']).resolve()
         if not path.is_relative_to(root.resolve()) or sha256(path)!=ref['sha256']:raise ValueError('FULL_AUDIT_EVIDENCE_CHANGED')
@@ -42,8 +116,40 @@ def record_seller_reassessment(root,job,policy):
     if changed:
         atomic_json(root/'v2_policy_reassessment.json',dict(source_judgements_sha256=sha256(root/'full_ai_judgements.json'),policy_sha256=policy.sha256,policy=policy.config,implementation_sha256=sha256(visual.__file__),overrides=changed,model_requests=0))
 
+def _local_candidates(root, job):
+    from .global_styles import read
+    from .job_manager import JobManager
+    invocation = read(root/'process_invocation.json', {})
+    if not invocation.get('local_parent'):
+        return {}
+    parent = Path(invocation['local_parent']).resolve()
+    if parent.parent != root.parent or parent == root:
+        raise ValueError('LOCAL_PARENT_SCOPE_CHANGED')
+    previous = JobManager(root.parent).load(parent.name)
+    if any(previous.get(k) != job.get(k) for k in ('pid','shop_id','account_fingerprint','watermark_store')):
+        raise ValueError('LOCAL_PARENT_SCOPE_CHANGED')
+    # Background discovery can add pending observations without changing an approval.
+    def approvals(value):
+        return [r for r in value['global_style_rules'] if r.get('status','active') in ('active','keep')]
+    if previous.get('image_options') != job.get('image_options') or approvals(previous) != approvals(job):
+        return {}
+    originals = read(parent/'full_inventory.json', {})['contents']
+    final = read(parent/'final_inventory.json', {})['contents']
+    result = {}
+    for sha, record in read(parent/'local_watermarks.json', {})['images'].items():
+        key = record['final_sha256']
+        if key == sha:
+            continue
+        if (originals.get(sha, {}).get('sha256') != sha or final.get(key,{}).get('sha256') != key
+                or Path(final[key]['file']).resolve() != Path(record['candidate_path']).resolve()
+                or sha256(originals[sha]['file']) != sha):
+            raise ValueError('LOCAL_CANDIDATE_EVIDENCE_CHANGED')
+        result[sha] = (parent, record)
+    return result
+
+
 def prepare(directory,job,policy,gate):
-    from mye_c_automation.image_repairs_v2 import remove_text, lama_torchscript
+    from mye_c_automation.image_repairs_v2 import blur_text, remove_text, lama_torchscript, protected_region_comparison
     from mye_c_automation.budget_manager import BudgetExceeded
     from mye_c_automation.sku_assignment import select_v2
     from mye_c_automation.plan_compiler import compile_auto_plan
@@ -54,12 +160,19 @@ def prepare(directory,job,policy,gate):
     if not version_path.exists():atomic_json(version_path,versions)
     atomic_json(root/'automation_policy_summary.json',dict(sha256=policy.sha256,config=policy.config))
     inventory,judgements=verify_audit(root,job)
+    preflight_path=root/'watermark_preflight.json'
+    preflight=json.loads(preflight_path.read_text(encoding='utf-8'))['items'] if preflight_path.exists() else None
     product=json.loads((root/'audit_product.json').read_text(encoding='utf-8'))
     invocation=root/'process_invocation.json'
     scheduled=invocation.is_file() and json.loads(invocation.read_text(encoding='utf-8')).get('scheduled_account') is not None
     if scheduled and product.get('status')!='PENDING':
         raise ValueError('SCHEDULE_PRODUCT_NO_LONGER_PENDING')
     options=job['image_options'];candidates=[];quality=[];proofs=[];records=[];approved_observations={}
+    from .aligned_logo_repair import AlignedLogoRepair
+    aligned_logos=AlignedLogoRepair(inventory,preflight or {},options)
+    local_candidates = _local_candidates(root, job)
+    from .local_watermark_pass import LocalMethodReplay
+    local_replay = LocalMethodReplay(inventory,preflight or {},job.get('global_style_rules',[])) if local_candidates else None
     next_sku_index=len((product.get('images') or {}).get('sku',[]))
     sku_ids=[row.get('skuId',row.get('id')) for row in product.get('skus',[])]
     invalid_sku_rows={index for index,value in enumerate(sku_ids) if type(value) not in (str,int) or not str(value).strip() or sum(str(other)==str(value) for other in sku_ids)!=1}
@@ -69,42 +182,145 @@ def prepare(directory,job,policy,gate):
     unresolved_reference_urls={row.get('skuImageUrl') or row.get('imageUrl') or row.get('image') for index,row in enumerate(product.get('skus',[])) if index in invalid_sku_rows}
     inspector=getattr(gate,'inspector',None)
     loaded_lama=getattr(inspector,'lama_backend',None)
+    confirmed_only=job.get('watermark_policy')=='confirmed_styles_v1'
+    from .ai_judge.staged_vision import WHOLE_IMAGE_COVERAGE
+    whole_image_overlay_scan=job.get('watermark_coverage')==WHOLE_IMAGE_COVERAGE
+    recheck_sources=set(job.get('watermark_sources',[]))
+    removed_positions={}
+    candidate_overlay_scans={}
     def repair_content(digest,content):
         nonlocal loaded_lama
         result=judgements[digest];action=result['decision'];o=result.get('observation');reason=None;asset=None
+        if recheck_sources and (digest not in recheck_sources or not preflight or preflight[digest]['decision']!='REMOVE_TEXT'):
+            unchanged=(preflight or {}).get(digest,{}).get('decision',action)=='KEEP'
+            reason=('OUTSIDE_WATERMARK_RECHECK' if digest not in recheck_sources else
+                    (preflight or {}).get(digest,{}).get('reason') or 'GLOBAL_STYLE_PREFLIGHT_REQUIRED')
+            yield 'KEEP' if unchanged else 'REVIEW',o,reason,None,None
+            return
+        if 'global_style_rules' in job and preflight is None and action in {'REMOVE_TEXT','AI_REGENERATE'}:
+            yield 'REVIEW',o,'GLOBAL_STYLE_PREFLIGHT_REQUIRED',None,None
+            return
+        if preflight is not None:
+            entry=preflight[digest]
+            action=entry['decision'];reason=entry['reason']
+            if confirmed_only and action=='KEEP':
+                yield action,o,reason,None,None
+                return
+            if 'global_style_rules' in job and (action=='REMOVE_TEXT' or not confirmed_only and action=='REVIEW' and entry.get('approved_matches')):
+                from .global_styles import BLIND_PROTOCOL, LEGACY_BLIND_PROTOCOL, repair_instances
+                try:
+                    if inspector is None or not policy.permits('REMOVE_TEXT') or options['rights']!='OWNED_OR_LICENSED':
+                        raise ValueError('GLOBAL_STYLE_REPAIR_UNAVAILABLE')
+                    ids={'LIBRARY_'+hit['sample_id'] for hit in entry.get('approved_matches',[])}
+                    marks=[mark for mark in entry['regional_decisions'] if mark['action']=='REMOVE_TEXT' and mark['watermark_id'] in ids]
+                    twin=versions['matches'].get(digest)
+                    if digest not in local_candidates and not recheck_sources and not entry.get('protected_matches') and whole_image_overlay_scan and twin and policy.permits('REPLACE_TWIN'):
+                        twin_digest=twin['candidate_sha256']
+                        try:
+                            _confirmed_twin_scope(content['file'],inventory['contents'][twin_digest]['file'],
+                                                  entry,preflight[twin_digest])
+                        except (ValueError,OSError):
+                            pass
+                        else:
+                            removed_positions[digest]=ids
+                            candidate_overlay_scans[digest]=preflight[twin_digest]['overlay_scan']
+                            yield 'REPLACE_TWIN',o,None,None,twin
+                            return
+                    dest=root/'v2_candidates'/digest/'global-styles'
+                    if confirmed_only and entry.get('repair_protocol') in (BLIND_PROTOCOL, LEGACY_BLIND_PROTOCOL):
+                        from .store_watermarks import repair
+                        hits_by_id={'LIBRARY_'+h['sample_id']:h for h in entry['approved_matches']}
+                        bound=[]
+                        for mark in marks:
+                            hit=hits_by_id[mark['watermark_id']]
+                            bound.append(dict(mark,source_store=hit.get('source_store'),reading_target=hit.get('reading_target','diagonal_down'),
+                                              reference=hit.get('reference')))
+                        image,checked=repair(content['file'],bound,dest,inspector,product,o,
+                                             options['max_mask_area'],protocol=entry['repair_protocol'],
+                                             aligned_logos=aligned_logos, **({'parent_candidate': local_candidates[digest], 'local_replay':local_replay}
+                                                 if digest in local_candidates else {}))
+                    else:
+                        image,checked=repair_instances(content['file'],marks,dest,inspector.inspect_v2,product,o,options['max_mask_area'],action=='REVIEW',allow_partial=confirmed_only)
+                    if entry.get('protected_matches'):
+                        import numpy as np
+                        from PIL import Image
+                        from .global_styles import verify_protected_mask
+                        with Image.open(checked['repair']['mask_path']) as mask:
+                            verify_protected_mask(np.asarray(mask),entry['protected_matches'])
+                    if confirmed_only:
+                        removed_positions[digest]={p['id'] for p in checked['repair']['positions'] if p['ok']}
+                        if 'overlay_scan' in checked:
+                            candidate_overlay_scans[digest]=checked['overlay_scan']
+                    quality.append(dict(checked,action='REMOVE_TEXT'))
+                    asset=dict(path=str(image.relative_to(root)),sha256=checked['candidate_sha256'])
+                    yield 'REMOVE_TEXT',dict(o,watermarks=marks,preserve_regions=[]),None,asset,None
+                except (ValueError,OSError,RuntimeError,KeyError,TypeError,cv2.error) as exc:
+                    quality.append(dict(ok=False,source_sha256=digest,action='REMOVE_TEXT',route='global_styles',reason=str(exc)))
+                    if confirmed_only:
+                        o=dict(o,watermarks=entry['regional_decisions'],preserve_regions=[])
+                        yield 'KEEP',o,str(exc),None,None
+                    else:
+                        yield 'REVIEW',o,str(exc),None,None
+                return
+            if action=='REVIEW':
+                yield action,o,reason,None,None
+                return
+            if action=='REMOVE_TEXT' and o.get('schema_version')=='image-review.staged-v1':
+                from mye_c_automation.ai_judge.staged_vision import effective
+                folder=root/'v2_candidates'/digest/'planning'
+                if not entry['plan'] or not (folder/'binding.json').is_file():
+                    yield 'REVIEW',o,'WATERMARK_PREFLIGHT_UNBOUND',None,None
+                    return
+                o=effective(root,digest,result)
+        audited_observation=o
+        if action=='REMOVE_TEXT' and (preflight is not None or o.get('schema_version')!='image-review.staged-v1'):
+            o=_watermark_execution_observation(o,job)
         twin=None if scheduled and action=='DELETE' else versions['matches'].get(digest)
-        if twin:
-            action='REPLACE_TWIN'
+        if twin and reason!='WATERMARK_PLAN_KEEP_ALL' and (
+                preflight is None or not entry['plan'] or not _has_watermark_protection(o)):
+            try:
+                if preflight is not None and entry['plan']:
+                    _check_watermark_scope(content['file'],inventory['contents'][twin['candidate_sha256']]['file'],o)
+                action='REPLACE_TWIN'
+            except (ValueError,OSError):
+                twin=None
+        else:
+            twin=None
         if action in {'REMOVE_TEXT','AI_REGENERATE'}:
             try:
                 if not policy.permits(action):raise ValueError('ACTION_NOT_AUTHORIZED')
                 if options['rights']!='OWNED_OR_LICENSED':raise ValueError('RIGHTS_NOT_AUTHORIZED')
                 if inspector is None:raise ValueError('CONTENT_VALIDATOR_UNAVAILABLE')
-                if action=='REMOVE_TEXT' and o.get('schema_version')=='image-review.staged-v1':
+                if preflight is None and action=='REMOVE_TEXT' and o.get('schema_version')=='image-review.staged-v1':
                     from mye_c_automation.ai_judge.staged_vision import plan,effective
                     folder=root/'v2_candidates'/digest/'planning'
                     o=effective(root,digest,result) if (folder/'binding.json').exists() else plan(inspector.judge,content['file'],o,folder,product)
+                    audited_observation=o
+                    o=_watermark_execution_observation(o,job)
                 from mye_c_automation.image_repairs_v2 import pixels
                 from mye_c_automation.watermark_processing import pixel_binding
                 original_pixels = pixels(content['file']) if action=='REMOVE_TEXT' else None
-                bound, bindings = (pixel_binding.bind_text(original_pixels,o)
+                bound, bindings = (pixel_binding.bind_text(original_pixels,audited_observation)
                                    if action=='REMOVE_TEXT' else (o,[]))
+                if action=='REMOVE_TEXT':
+                    bound=_watermark_execution_observation(bound,job)
                 binding_receipts = [binding.receipt() for binding in bindings]
                 from mye_c_automation.watermark_processing.translucent import try_repair as try_translucent
-                use_translucent = action == 'REMOVE_TEXT' and bool(o.get('translucent_text'))
+                use_translucent = action == 'REMOVE_TEXT' and bool(audited_observation.get('translucent_text'))
                 use_ocr=action=='REMOVE_TEXT' and options.get('watermark_processing',{}).get('ocr_fallback',True)
                 stages=[]
                 if action=='REMOVE_TEXT':
                     if use_translucent:stages.append('translucent')
                     stages.extend(('local','cross_image'))
                     if use_ocr:stages.append('ocr')
-                    stages.extend(('residual','verified_telea','OPENCV_TELEA','OPENCV_NS'))
+                    stages.extend(('residual','verified_telea','OPENCV_TELEA','OPENCV_NS','text_blur'))
                 else:
                     stages.append('AI_REGENERATE')
                 if action=='REMOVE_TEXT' and not use_translucent and not use_ocr and policy.permits('AI_REGENERATE') and (getattr(inspector,'image_edit_backend',None) is not None or options.get('image_edit')):
                     stages.append('AI_REGENERATE')
                 residual=None
                 telea_source=None
+                readable_residual=False
                 reviewed_pixels={}
                 local_algorithms=set()
                 attempt=-1
@@ -119,9 +335,12 @@ def prepare(directory,job,policy,gate):
                             continue
                     if route in local_algorithms or route=='residual' and residual is None:continue
                     if route=='verified_telea' and telea_source is None:continue
+                    if route=='text_blur' and not readable_residual:continue
                     attempt_action='AI_REGENERATE' if route=='AI_REGENERATE' else 'REMOVE_TEXT'
                     attempt+=1
                     current_observation=bound if route in {'local','OPENCV_TELEA','OPENCV_NS'} else o
+                    if route=='translucent':
+                        current_observation=audited_observation
                     mask_source=None;prior_mask=None
                     repair=None
                     try:
@@ -152,8 +371,10 @@ def prepare(directory,job,policy,gate):
                                 repair=pixel_binding.telea_from_verified_mask(content['file'],telea_source,bindings,dest,
                                                                               options.get('watermark_processing'))
                             elif route=='translucent':
-                                repair = try_translucent(content['file'],o,dest,
+                                repair = try_translucent(content['file'],current_observation,dest,
                                                          max_mask_area=options['max_mask_area'],lama=backend)
+                            elif route=='text_blur':
+                                repair=blur_text(content['file'],bound,dest,options)
                             else:
                                 repair=remove_text(content['file'],current_observation,dest,rights=options['rights'],
                                     algorithm='LAMA_INPAINT' if route in {'ocr','residual'} else route if route.startswith('OPENCV_') else None,
@@ -183,6 +404,19 @@ def prepare(directory,job,policy,gate):
                             atomic_json(dest/'edit.json',repair)
                         if ocr_ref:repair['ocr_fallback']=ocr_ref
                         executed=repair.get('execution_observation',current_observation)
+                        if preflight is not None and entry['plan']:
+                            if route=='residual':
+                                _check_watermark_scope(mask_source,repair['output_path'],current_observation,residual=True)
+                                repair['residual_parent_sha256']=sha256(mask_source)
+                            else:
+                                _check_watermark_scope(content['file'],repair['output_path'],o)
+                        if (preflight is not None and entry['plan']) or (
+                                action=='REMOVE_TEXT' and job.get('watermark_geometry')=='library_keep_only'):
+                            if _has_watermark_protection(o):
+                                protection=protected_region_comparison(content['file'],repair['output_path'],
+                                    _frozen_protection(o,repair),repair.get('mask_path'))
+                                if protection['changed_pixels']:
+                                    raise ValueError('WATERMARK_PLAN_PROTECTION_CHANGED')
                         signature=pixel_binding.pixel_digest(repair['output_path'])
                         if route=='residual' and not ((pixel_binding.load_mask(repair['mask_path'])>0) &
                                                       (pixel_binding.load_mask(prior_mask)==0)).any():
@@ -208,6 +442,12 @@ def prepare(directory,job,policy,gate):
                                             route=route,attempt=attempt+1))
                         if checked.get('ok'):
                             asset=dict(path=str(Path(repair['output_path']).relative_to(root)),sha256=repair['output_sha256']);action=attempt_action;break
+                        if route=='residual':
+                            # This candidate actually reached its second visual assessment.
+                            # Failure to construct a residual candidate can still use an existing local fallback.
+                            break
+                        if checked.get('quality_status')=='FAIL_WATERMARK_REMAINS':
+                            readable_residual=True
                         if route=='local':
                             local_algorithms.add(repair['algorithm'])
                         if (route in {'local','ocr'} and repair.get('mask_path') and
@@ -219,7 +459,7 @@ def prepare(directory,job,policy,gate):
                             if feedback is not None:
                                 atomic_json(dest/'residual_feedback.json',dict(original_observation=o,
                                     quality=checked,derived_execution_observation=feedback,maximum_supplemental_rounds=1,
-                                    note='Original AI replies unchanged; union mask is inpainted from original pixels.'))
+                                    note='Only residual locations are inpainted from original pixels; the prior candidate is retained elsewhere.'))
                                 residual=(feedback,repair['output_path'],repair['mask_path'])
                     except (ValueError,OSError,ImportError,KeyError,TypeError,RuntimeError,cv2.error) as exc:
                         failed=dict(ok=False,source_sha256=digest,action=attempt_action,route=route,
@@ -239,6 +479,7 @@ def prepare(directory,job,policy,gate):
         yield action,o,reason,asset,twin
 
     from mye_c_automation.watermark_processing import cross_image
+    watermark_results={}
     samples=[];templates=[];first_round={}
     for digest,content in inventory['contents'].items():
         steps=repair_content(digest,content)
@@ -249,6 +490,9 @@ def prepare(directory,job,policy,gate):
         action,o,reason,asset,twin=next(steps) if outcome is None else outcome
         result=judgements[digest]
         retained=[]
+        review_reasons=[]
+        removed=removed_positions.get(digest,set())
+        candidate_start=len(candidates)
         if action=='DELETE':
             if o and o['retail_box_status']=='PRESENT':
                 for other_digest,other in judgements.items():
@@ -261,6 +505,9 @@ def prepare(directory,job,policy,gate):
         if not positions:
             positions=[r for r in inventory['occurrences'] if r['sha256']==digest and r['target_type']=='description_image']
         references=[r for r in inventory['occurrences'] if r['sha256']==digest and r['target_type']=='sku_reference']
+        if positions and 'global_style_rules' in job:
+            positions.extend(r for r in inventory['occurrences'] if r['sha256']==digest and
+                             r['target_type']=='description_image' and r not in positions)
         if positions:
             for reference in references:
                 if reference['sku_row_index'] in invalid_sku_rows and (not scheduled or asset or twin):
@@ -303,13 +550,34 @@ def prepare(directory,job,policy,gate):
                 row['checks']={'vision_bound':True,'rights_authorized':options['rights']=='OWNED_OR_LICENSED','quality_passed':bool(asset or twin) if action!='DELETE' else len(result['models'])==1 and tuple(result['models'])==review_models(result['models'])}
                 proofs.append(deepcopy(row))
             candidates.append(row)
+        if confirmed_only and preflight is not None:
+            from .global_styles import removal_report
+            has_target=any(row.get('candidate_asset') or row['action']=='REPLACE_TWIN'
+                           for row in candidates[candidate_start:])
+            report_asset=asset if not twin else {'sha256':twin['candidate_sha256']}
+            report=removal_report(preflight[digest],removed if has_target else set(),report_asset,reason,
+                                  candidate_overlay_scans.get(digest) if has_target else None)
+            watermark_results[digest]=report
+            review_reasons=[value for value in report.get('overlay_review_reasons',[])
+                            if action!='REVIEW' or value!=reason]
+            if report['status'] in {'MATCHED_NOT_REMOVED','PARTIALLY_REMOVED'}:
+                review_reasons.append('KNOWN_WATERMARK_REMAINS')
+            if review_reasons:
+                review_id='V2_WATERMARK_'+digest
+                candidates.append(dict(remedy_id=review_id,item_id=review_id,action='WEB_DEFER',
+                    target=dict(source_sha256=digest,occurrence_ids=content['occurrence_ids']),
+                    source=dict(type='WATERMARK_RESIDUAL_REVIEW'),checks={},v2_contract=True,
+                    evidence_ids=['watermark_preflight.json','v2_quality.json'],
+                    reason_codes=review_reasons))
         selected_observation=deepcopy(o)
         if asset and action in {'REMOVE_TEXT','AI_REGENERATE'}:
             from mye_c_automation.ai_judge.image_action_decision import mark_disposition
-            selected_observation['watermarks']=[m for m in selected_observation.get('watermarks',[]) if mark_disposition(m)!='REMOVABLE']
+            selected_observation['watermarks']=[m for m in selected_observation.get('watermarks',[]) if mark_disposition(m)!='REMOVABLE' or (confirmed_only and action=='REMOVE_TEXT' and m['watermark_id'] not in removed)]
         chosen=inventory['contents'][twin['candidate_sha256']] if twin else content
         if twin:selected_observation=deepcopy(judgements[twin['candidate_sha256']]['observation'])
         decision='KEEP' if twin or asset and action in {'REMOVE_TEXT','AI_REGENERATE'} else action
+        if whole_image_overlay_scan and review_reasons and decision=='KEEP':
+            decision='REVIEW'
         if decision=='KEEP' and selected_observation:
             approved_observations[digest]=selected_observation
         records.append(dict(sha256=twin['candidate_sha256'] if twin else asset['sha256'] if asset else digest,url=twin['replacement_url'] if twin else content['urls'][0],image_id=chosen['occurrence_ids'][0],observation=selected_observation,decision=decision,width=chosen['width'],height=chosen['height']))
@@ -358,7 +626,7 @@ def prepare(directory,job,policy,gate):
                 target={'sku_row_index':index},source={},checks={},evidence_ids=['full_ai_judgements.json'],
                 reason_codes=['SKU_IMAGE_PACKAGING_MISMATCH']))
         images=product.get('images') or {}
-        if len(images.get('main') or [])>6 or images.get('detail')==[]:
+        if images.get('detail') == []:
             candidates.append(dict(remedy_id='SCHEDULE_STRUCTURE',item_id='SCHEDULE_STRUCTURE',action='WEB_DEFER',
                 target={},source={},checks={},evidence_ids=['audit_product.json'],reason_codes=['EXISTING_IMAGE_STRUCTURE_REQUIRES_REVIEW']))
     else:
@@ -425,9 +693,15 @@ def prepare(directory,job,policy,gate):
         if row['action']=='DELETE' and row['source'].get('original_sha256',row['source']['sha256']) in blocked_hashes:
             row.update(action='WEB_DEFER',reason_codes=['CONTENT_GROUP_PARTIALLY_DEFERRED'])
     from mye_c_automation.title_generation import prepare_title
-    candidates.extend(prepare_title(root,job,policy,judge=getattr(inspector,'judge',None)))
+    if recheck_sources:
+        for row in candidates:
+            if row['action'] not in {'KEEP','WEB_DEFER'} and not (
+                    row['action']=='REMOVE_TEXT' and row['source'].get('original_sha256') in recheck_sources):
+                row.update(action='WEB_DEFER',reason_codes=['OUTSIDE_WATERMARK_RECHECK'])
+    else:
+        candidates.extend(prepare_title(root,job,policy,judge=getattr(inspector,'judge',None)))
     proofs=[deepcopy(row) for row in candidates if row.get('v2_contract') and row['action'] not in {'KEEP','WEB_DEFER'}]
-    atomic_json(root/'v2_quality.json',{'items':quality})
+    atomic_json(root/'v2_quality.json',dict(items=quality,**({'watermark_results':watermark_results} if confirmed_only else {})))
     atomic_json(root/'v2_action_proofs.json',{'source_product_sha256':canonical_state_hash(product),'candidates':proofs})
     return compile_auto_plan(root,job,candidates,policy)
 
@@ -442,9 +716,12 @@ def validate_candidate(row):
     if row['action'] in {'REMOVE_TEXT','AI_REGENERATE'} and not row.get('candidate_asset'):raise ValueError('V2_ASSET_REQUIRED')
     return row
 
-def verify(root,row,product):
+def verify(root,row,product,*,watermark_memo=None):
     root=Path(root);read=lambda n:json.loads((root/n).read_text(encoding='utf-8'))
     job=read('job.json');inventory,results=verify_audit(root,job);validate_candidate(row)
+    if job.get('watermark_sources') and (row['action']!='REMOVE_TEXT'
+            or row['source'].get('original_sha256') not in job['watermark_sources']):
+        raise ValueError('OUTSIDE_WATERMARK_RECHECK')
     proposed={k:v for k,v in row.items() if k not in {'decision','automation_policy_sha256'}}
     proof=read('v2_action_proofs.json')
     if proof['source_product_sha256']!=canonical_state_hash(product) or proposed not in proof['candidates']:raise ValueError('V2_PROOF_UNBOUND')
@@ -474,18 +751,51 @@ def verify(root,row,product):
         if target.get('pool')!='sku':raise ValueError('V2_REFERENCE_POOL_INVALID')
     else:occ=next((r for r in inventory['occurrences'] if r['id']==target['image_id'] and r.get('pool')==target['pool'] and r.get('index')==target['index']),None)
     if not occ:raise ValueError('V2_DECISION_UNBOUND')
+    watermark_preflight=read('watermark_preflight.json')['items'][occ['sha256']] if (root/'watermark_preflight.json').exists() else None
+    confirmed_only=job.get('watermark_policy')=='confirmed_styles_v1'
+    if confirmed_only and watermark_preflight is None:
+        raise ValueError('GLOBAL_STYLE_PREFLIGHT_REQUIRED')
     if row['action']=='REPLACE_TWIN':
+        from .ai_judge.staged_vision import WHOLE_IMAGE_COVERAGE
+        whole_image_overlay_scan=job.get('watermark_coverage')==WHOLE_IMAGE_COVERAGE
+        if confirmed_only and not whole_image_overlay_scan and watermark_preflight['decision'] in {'KEEP','REMOVE_TEXT','REVIEW'}:
+            raise ValueError('GLOBAL_STYLE_TWIN_NOT_AUTHORIZED')
         from mye_c_automation.visual_versions import compare_versions, clean_candidate, VERSION
         versions=read('full_visual_versions.json');twin=versions['matches'].get(occ['sha256'])
         if (versions.get('schema')!=VERSION or not twin or twin['candidate_sha256']!=row['source']['sha256'] or twin['replacement_url']!=row['source']['url']):raise ValueError('V2_TWIN_UNBOUND')
         source=inventory['contents'][occ['sha256']];candidate=inventory['contents'][twin['candidate_sha256']]
+        if 'global_style_rules' in job:
+            twin_preflight=read('watermark_preflight.json')['items'][twin['candidate_sha256']]
+            if twin_preflight['decision']!='KEEP':
+                raise ValueError('V2_TWIN_STYLE_REVIEW_REQUIRED')
+            if whole_image_overlay_scan:
+                _confirmed_twin_scope(source['file'],candidate['file'],watermark_preflight,twin_preflight)
+        if watermark_preflight is not None and watermark_preflight['plan']:
+            from mye_c_automation.ai_judge.staged_vision import effective
+            planned=_watermark_execution_observation(effective(root,occ['sha256'],results[occ['sha256']]),job)
+            if watermark_preflight['decision']!='REMOVE_TEXT' or _has_watermark_protection(planned):
+                raise ValueError('WATERMARK_PREFLIGHT_UNBOUND')
+            _check_watermark_scope(source['file'],candidate['file'],planned)
         if sha256(source['file'])!=occ['sha256'] or sha256(candidate['file'])!=twin['candidate_sha256'] or not clean_candidate(results[twin['candidate_sha256']],candidate):raise ValueError('V2_TWIN_SOURCE_CHANGED')
-        if not compare_versions(source['file'],candidate['file'],results[occ['sha256']]['observation'])['verified']:raise ValueError('V2_TWIN_ALIGNMENT_FAILED')
+        observation=results[occ['sha256']]['observation']
+        if whole_image_overlay_scan:
+            observation=dict(observation,watermarks=watermark_preflight['regional_decisions'])
+        elif watermark_preflight is not None and watermark_preflight.get('plan'):
+            observation=effective(root,occ['sha256'],results[occ['sha256']])
+        if not compare_versions(source['file'],candidate['file'],observation)['verified']:raise ValueError('V2_TWIN_ALIGNMENT_FAILED')
         return
     requested=results[occ['sha256']]['decision']
+    if confirmed_only and watermark_preflight:
+        requested=watermark_preflight['decision']
+    if (requested=='REVIEW' and watermark_preflight is not None
+            and watermark_preflight.get('reason')=='WATERMARK_REVIEW_RESOLVED'):
+        from mye_c_automation.ai_judge.staged_vision import effective
+        if effective(root,occ['sha256'],results[occ['sha256']])['decision']!='REMOVE_TEXT':
+            raise ValueError('WATERMARK_PREFLIGHT_UNBOUND')
+        requested='REMOVE_TEXT'
     if requested!=row['action']:
         attempts=read('v2_quality.json')['items']
-        fallback=(requested=='REMOVE_TEXT' and row['action']=='AI_REGENERATE' and
+        fallback=(not confirmed_only and requested=='REMOVE_TEXT' and row['action']=='AI_REGENERATE' and
             any(q.get('source_sha256')==occ['sha256'] and q.get('action')=='REMOVE_TEXT' and q.get('ok') is False for q in attempts) and
             any(q.get('source_sha256')==occ['sha256'] and q.get('action')=='AI_REGENERATE' and q.get('ok') is True and q.get('candidate_sha256')==row.get('candidate_asset',{}).get('sha256') for q in attempts))
         if not fallback:raise ValueError('V2_DECISION_UNBOUND')
@@ -505,11 +815,61 @@ def verify(root,row,product):
         repair=checked['repair']
         from mye_c_automation.ai_judge.staged_vision import effective
         bound_observation=effective(root,occ['sha256'],results[occ['sha256']])
+        audited_observation=bound_observation
+        if requested=='REMOVE_TEXT':
+            bound_observation=_watermark_execution_observation(bound_observation,job)
+        if watermark_preflight is not None and requested=='REMOVE_TEXT' and bound_observation.get('schema_version')=='image-review.staged-v1':
+            if confirmed_only:
+                bound_observation=dict(bound_observation,watermarks=watermark_preflight['regional_decisions'],preserve_regions=[])
+            elif watermark_preflight['decision']!='REMOVE_TEXT' or not watermark_preflight['plan']:
+                raise ValueError('WATERMARK_PREFLIGHT_UNBOUND')
+            if checked.get('route')=='residual' and not confirmed_only:
+                from mye_c_automation.ai_judge.image_quality_v2 import residual_observation
+                parent_sha=repair.get('residual_parent_sha256')
+                parent=next((q for q in read('v2_quality.json')['items'] if q.get('source_sha256')==occ['sha256']
+                             and q.get('candidate_sha256')==parent_sha and q.get('route') in ('local','ocr')
+                             and q.get('quality_status')=='FAIL_WATERMARK_REMAINS' and q.get('ok') is False),None)
+                if not parent or not parent_sha:
+                    raise ValueError('RESIDUAL_SOURCE_UNBOUND')
+                parent_path=Path(parent['repair']['output_path']).resolve()
+                if not parent_path.is_relative_to(root.resolve()) or sha256(parent_path)!=parent_sha:
+                    raise ValueError('RESIDUAL_SOURCE_UNBOUND')
+                feedback=residual_observation(parent['repair'].get('execution_observation',bound_observation),parent)
+                if not feedback:
+                    raise ValueError('RESIDUAL_FEEDBACK_UNBOUND')
+                _check_watermark_scope(source['file'],parent_path,bound_observation)
+                _check_watermark_scope(parent_path,path,feedback,residual=True)
+            else:
+                _check_watermark_scope(source['file'],path,bound_observation)
+        if (watermark_preflight is not None and requested=='REMOVE_TEXT'
+            and bound_observation.get('schema_version')=='image-review.staged-v1') or (
+                requested=='REMOVE_TEXT' and job.get('watermark_geometry')=='library_keep_only'):
+            if _has_watermark_protection(bound_observation):
+                from mye_c_automation.image_repairs_v2 import protected_region_comparison
+                if protected_region_comparison(source['file'],path,
+                        _frozen_protection(bound_observation,repair))['changed_pixels']:
+                    raise ValueError('WATERMARK_PLAN_PROTECTION_CHANGED')
+        from mye_c_automation.image_repairs_v2 import TEXT_BLUR
+        if checked.get('route')=='text_blur' or repair.get('algorithm')==TEXT_BLUR:
+            import numpy as np
+            from mye_c_automation.image_repairs_v2 import deterministic_quality, pixels, text_blur_mask
+            from mye_c_automation.watermark_processing.pixel_binding import bind_text, load_mask
+            original=pixels(source['file'])
+            execution,_=bind_text(original,audited_observation)
+            execution=_watermark_execution_observation(execution,job)
+            h,w=original.shape[:2]
+            mask_path=Path(repair['mask_path']).resolve()
+            expected_mask,_=text_blur_mask((w,h),execution,job['image_options'])
+            if (checked.get('route')!='text_blur' or repair.get('algorithm')!=TEXT_BLUR or
+                not mask_path.is_relative_to(root.resolve()) or repair.get('execution_observation')!=execution or
+                not np.array_equal(load_mask(mask_path),expected_mask) or
+                not deterministic_quality(source['file'],path,mask_path)['ok']):
+                raise ValueError('V2_TEXT_BLUR_UNVERIFIED')
         if 'pixel_binding' in checked:
             from mye_c_automation.image_repairs_v2 import pixels
             from mye_c_automation.watermark_processing.pixel_binding import bind_text, pixel_digest, retained_strokes
             original_pixels=pixels(source['file'])
-            _,bindings=bind_text(original_pixels,bound_observation)
+            _,bindings=bind_text(original_pixels,audited_observation)
             if ([binding.receipt() for binding in bindings]!=checked['pixel_binding']
                     or pixel_digest(path)!=checked['candidate_pixel_sha256']
                     or retained_strokes(pixels(path),bindings,source=original_pixels)):
@@ -522,17 +882,42 @@ def verify(root,row,product):
             verify_fallback(root,repair,source['file'],bound_observation)
         if repair.get('mask_path') and sha256(repair['mask_path'])!=repair['mask_sha256']:raise ValueError('V2_MASK_CHANGED')
         from mye_c_automation.watermark_processing.translucent import ALGORITHM, verify_protection
+        protection_evidence=bound_observation
         if repair.get('algorithm') == ALGORITHM:
-            verify_protection(source['file'],path,repair['mask_path'],bound_observation,repair)
+            protection_evidence=audited_observation
+            verify_protection(source['file'],path,repair['mask_path'],protection_evidence,repair)
         if repair.get('protection_overlap_trial'):
             from mye_c_automation.image_repairs_v2 import protected_region_comparison
-            actual=protected_region_comparison(source['file'],path,bound_observation,repair.get('mask_path'))
+            actual=protected_region_comparison(source['file'],path,protection_evidence,repair.get('mask_path'))
             if (checked.get('protection_review_status')!='PASS' or checked.get('protected_region_comparison')!=actual or
                 repair.get('protected_region_comparison')!=actual):raise ValueError('V2_PROTECTION_COMPARISON_UNBOUND')
             comparison_path=Path(checked.get('protection_comparison_path','')).resolve()
             if (not comparison_path.is_relative_to(root.resolve()) or
                 sha256(comparison_path)!=checked.get('protection_comparison_sha256') or
                 json.loads(comparison_path.read_text(encoding='utf-8'))!=actual):raise ValueError('V2_PROTECTION_COMPARISON_CHANGED')
+        if 'global_style_rules' in job and requested=='REMOVE_TEXT':
+            from .global_styles import verify_pixels,source_store_name
+            if 'source_store' in watermark_preflight and watermark_preflight['source_store']!=job.get('watermark_store',source_store_name(product)):
+                raise ValueError('WATERMARK_SOURCE_STORE_CHANGED')
+            if confirmed_only and 'positions' not in repair:raise ValueError('GLOBAL_STYLE_POSITIONS_REQUIRED')
+            aligned_logos=None
+            if any(position.get('method') in ('ALIGNED_LOGO','COMPLEMENTARY_SAME_VIEW_REGIONS') and position.get('ok') is True
+                   for position in repair.get('positions',[])):
+                from .aligned_logo_repair import AlignedLogoRepair
+                if checked.get('aligned_logo_review') is not True:
+                    raise ValueError('ALIGNED_LOGO_QUALITY_UNBOUND')
+                aligned_logos=AlignedLogoRepair(inventory,json.loads((root/'watermark_preflight.json').read_bytes())['items'],
+                                                job['image_options'])
+            local_replay=None
+            if repair.get('parent_candidate_sha256'):
+                from .local_watermark_pass import LocalMethodReplay
+                local_replay=LocalMethodReplay(inventory,read('watermark_preflight.json')['items'],job['global_style_rules'])
+                parent_result = _local_candidates(root,job).get(occ['sha256'])
+                if not parent_result or parent_result[1]['final_sha256'] != repair['parent_candidate_sha256']:
+                    raise ValueError('LOCAL_CANDIDATE_EVIDENCE_CHANGED')
+            verify_pixels(source['file'],path,repair,watermark_preflight,job['global_style_rules'],
+                          watermark_memo=watermark_memo,aligned_logos=aligned_logos,local_replay=local_replay,
+                          preserve_regions=(results[occ['sha256']].get('observation') or {}).get('preserve_regions',[]))
         if repair.get('module_result_path'):
             receipt=Path(repair['module_result_path']).resolve()
             if not receipt.is_relative_to(root.resolve()) or sha256(receipt)!=repair.get('module_result_sha256'):raise ValueError('V2_MODULE_RECEIPT_CHANGED')
@@ -559,6 +944,10 @@ def verify_content(directory,plan,writer):
     before=read('audit_product.json');after=writer.product(plan['pid']);expected=read('expected_after.json')
     atomic_json(root/'independent_after.json',after)
     structural=validate_final_snapshot(after,context={'before':before,'plan':plan,'saved_readback':True})
+    description_ok=('descriptionJson' in expected)==('descriptionJson' in after) and type(expected.get('descriptionJson')) is type(after.get('descriptionJson')) and expected.get('descriptionJson')==after.get('descriptionJson')
+    if 'TITLE_REWRITE' in plan.get('automation',{}).get('actions',[]):
+        from mye_c_automation.product_state import generated_title_readback_preserved
+        description_ok=('descriptionJson' in expected)==('descriptionJson' in after) and generated_title_readback_preserved(expected.get('descriptionJson'),after.get('descriptionJson'),source_title=before.get('titleEn'),saved_title=expected.get('titleEn'))
     items=[];decisions=read('auto_decisions.json')['items']
     for row in decisions:
         if row.get('decision')!='AUTO_SAFE':continue
@@ -584,7 +973,7 @@ def verify_content(directory,plan,writer):
                 ok=digest==approved
                 observed.append(dict(url=url,observed_sha256=digest,expected_sha256=approved))
             elif action=='DELETE':
-                ok=after.get('descriptionJson')==expected.get('descriptionJson') if target['pool']=='description' else after['images'][target['pool']]==expected['images'][target['pool']]
+                ok=description_ok if target['pool']=='description' else after['images'][target['pool']]==expected['images'][target['pool']]
                 for retained in row['source'].get('retained_references',[]):
                     index=retained['index']-sum(r.get('decision')=='AUTO_SAFE' and r['action']=='DELETE' and r['target'].get('pool')==retained['pool'] and r['target'].get('index',-1)<retained['index'] for r in decisions)
                     url=after['images'][retained['pool']][index]
@@ -609,10 +998,6 @@ def verify_content(directory,plan,writer):
             else:ok=False
             items.append({'remedy_id':row['remedy_id'],'ok':ok,'scope':'V2_APPROVED_BYTES_AND_REFERENCE_READBACK','readback':observed})
         except (KeyError,IndexError,OSError,ValueError):items.append({'remedy_id':row['remedy_id'],'ok':False,'readback':observed})
-    description_ok=('descriptionJson' in expected)==('descriptionJson' in after) and type(expected.get('descriptionJson')) is type(after.get('descriptionJson')) and expected.get('descriptionJson')==after.get('descriptionJson')
-    if 'TITLE_REWRITE' in plan.get('automation',{}).get('actions',[]):
-        from mye_c_automation.product_state import generated_title_readback_preserved
-        description_ok=('descriptionJson' in expected)==('descriptionJson' in after) and generated_title_readback_preserved(expected.get('descriptionJson'),after.get('descriptionJson'),source_title=before.get('titleEn'),saved_title=expected.get('titleEn'))
     protected_after=deepcopy(after)
     title_exact=after.get('titleEn')==expected.get('titleEn')
     if 'TITLE_REWRITE' in plan.get('automation',{}).get('actions',[]) and title_exact and expected.get('titleEn')==plan['desired'].get('titleEn'):

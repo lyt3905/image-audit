@@ -11,6 +11,37 @@ import test_v2_repairs_sku as sku_fixtures
 
 
 class PlatformCompatibilityTests(unittest.TestCase):
+    def test_description_delete_accepts_verified_generated_title_refresh(self):
+        from mye_c_automation.v2_remediation import verify_content
+        def title_block(text):
+            return dict(type='text', texts=[{'class': 'title', 'content': text}], shopTitle=True,
+                        generatedBy='INGEST_POST_PROCESS', generatedRole='SHOP_TITLE')
+        old, new = 'Original title', 'Revised title'
+        before = dict(titleEn=old, images={}, descriptionJson=json.dumps([
+            title_block(old), dict(type='image', url='https://example.test/deleted.jpg'),
+        ]))
+        expected = dict(titleEn=new, images={}, descriptionJson=json.dumps([title_block(old)]))
+        after = {**expected, 'descriptionJson': json.dumps([title_block(new)])}
+        plan = dict(pid=1, desired={'titleEn': new}, automation={'actions': ['TITLE_REWRITE']})
+        row = dict(remedy_id='description-delete', decision='AUTO_SAFE', action='DELETE',
+                   target={'pool': 'description'}, source={})
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, data in {
+                'audit_product.json': before, 'expected_after.json': expected,
+                'auto_decisions.json': {'items': [row]}, 'full_inventory.json': {'contents': {}},
+            }.items():
+                (root / name).write_text(json.dumps(data), encoding='utf-8')
+            from types import SimpleNamespace
+            with patch('mye_c_automation.final_state.validate_final_snapshot', return_value={'ok': True}):
+                checked = verify_content(root, plan, SimpleNamespace(product=lambda pid: after))
+                self.assertTrue(checked['description_exact'])
+                self.assertTrue(checked['items'][0]['ok'])
+                self.assertTrue(checked['ok'])
+                after['descriptionJson'] = json.dumps([title_block(new), dict(type='image', url='https://example.test/deleted.jpg')])
+                checked = verify_content(root, plan, SimpleNamespace(product=lambda pid: after))
+                self.assertFalse(checked['items'][0]['ok'])
+
     def test_observer_note_is_preserved_but_unknown_fields_still_rejected(self):
         from mye_c_automation.ai_judge.image_action_decision import validate
         item=dict(id='I',sha256='a'*64,image_type='MAIN',evidence_ids=['S'])

@@ -451,8 +451,8 @@ def audit(pid: int, shop: int, no_ocr: bool = False, force: bool = False, output
         if engine is None:
             if ocr_factory is not None:engine=ocr_factory()
             else:
-                from rapidocr_onnxruntime import RapidOCR
-                engine = RapidOCR()
+                from mye_c_automation.ocr_runtime import create_ocr
+                engine = create_ocr()
         return engine
 
     metrics: dict[str, Any] = {
@@ -606,8 +606,6 @@ def audit(pid: int, shop: int, no_ocr: bool = False, force: bool = False, output
                                    "files": [file_a, file_b]})
 
     counts = {kind: sum(1 for ref in refs if ref["kind"] == kind) for kind in ("main", "detail", "sku")}
-    if counts["main"] > POLICY["main_max_count"]:
-        anomalies.append({"type": "main_count_gt_6", "value": counts["main"]})
     if counts["detail"] == 0:
         anomalies.append({"type": "no_detail_images"})
 

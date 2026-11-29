@@ -22,7 +22,7 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(result['decision'],'KEEP')
         self.assertEqual(result['policy_adjustments'],[])
         self.assertEqual(result['results'][0]['decision'],'KEEP')
-        self.assertEqual(result['results'][0]['watermarks'][0]['owner'],'UNKNOWN')
+        self.assertNotIn('watermarks',result['results'][0])
 
     def test_added_watermark_label_without_ai_repair_action_does_not_override_keep(self):
         mark=dict(kind='UNKNOWN_TEXT',owner='UNKNOWN',bbox=[.01,.85,.2,.95],confidence=0.,preserve_overlap_risk='LOW',overlay_role='ADDED_WATERMARK')
@@ -95,7 +95,7 @@ class WorkflowTests(unittest.TestCase):
             for pool in ('main','detail'):p['images'][pool].remove(u[0])
         with tempfile.TemporaryDirectory() as root:
             s=self.scenario(root,['DELETE','KEEP'],product_transform=transform)
-            self.assertEqual(s['calls'].count('image_action_decision'),2)
+            self.assertEqual(s['calls'].count('vision_initial'),2)
             self.assertEqual(s['writer'].saves,1)
             self.assertNotIn('body-alias',s['product']['descriptionJson'])
 

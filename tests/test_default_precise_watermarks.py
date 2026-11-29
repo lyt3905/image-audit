@@ -120,17 +120,18 @@ class DefaultPreciseWatermarksTests(unittest.TestCase):
 
     def test_current_fake_workflow_reviews_actual_executed_pattern_and_never_uploads_quality_failure(self):
         from test_v2_workflow import V2WorkflowTests
-        source,_,o=actual(3)
-        def transform(row,item):
-            if row['decision']=='REMOVE_TEXT':
-                row['watermarks']=copy.deepcopy(o['watermarks']);row['preserve_regions']=copy.deepcopy(o['preserve_regions'])
-            return row
-        def backend(pixels,mask):pixels[mask>0]=0;return pixels
+        from mye_c_automation.global_styles import gcc_diagonal_rule, digest
+        source,_,_=actual(3)
+        def gcc(product,assets,urls):
+            product['sourceShopName']='GCC Model Store'
         for fail in (False,'identity'):
             with self.subTest(fail=fail),tempfile.TemporaryDirectory() as d:
-                root=Path(d);model=root/'fake.pt';model.write_bytes(b'fake weights')
-                with patch('mye_c_automation.image_repairs_v2.lama_torchscript',return_value=backend):
-                    result=V2WorkflowTests().scenario(root,['REMOVE_TEXT','KEEP'],asset_images={0:source},
-                        observation_transform=transform,image_options={'lama_model_path':str(model)},quality_fail=fail)
-                self.assertEqual(result['writer'].uploads,0 if fail else 1)
-                self.assertIn('image_quality_v2',result['calls'])
+                with patch('mye_c_automation.global_styles.frozen',return_value=[gcc_diagonal_rule()]):
+                    case=V2WorkflowTests().scenario(Path(d),['KEEP','KEEP'],asset_images={0:source},
+                        current_style_policy=True,product_transform=gcc,quality_fail=fail)
+                self.assertEqual(case['calls'].count('vision_blind_read'),2)
+                self.assertEqual(case['calls'].count('vision_quality'),1)
+                self.assertEqual(case['writer'].uploads,0 if fail else 1)
+                row=json.loads((case['root']/'v2_quality.json').read_bytes())['watermark_results'][digest(source)]
+                self.assertEqual(row['status'],'MATCHED_NOT_REMOVED' if fail else 'REMOVED')
+                self.assertEqual(len(row['positions']),8)

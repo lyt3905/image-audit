@@ -25,7 +25,7 @@ class HighOutputTests(unittest.TestCase):
 
     def test_wire_has_low_thinking_and_hundred_thousand_not_disabled(self):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{'VLM_API_KEY':'fake-key'}):
-            budget=BudgetManager(dict(ai_requests=1))
+            budget=BudgetManager(dict(ai_requests=1,full_resolution_images=1))
             try:
                 client=JudgeClient(budget,Path(d)/'cache',config=PROFILE)
                 class Reply:

@@ -74,7 +74,7 @@ class RepairBeforeReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             result,calls=self.workflow(Path(d))
             self.assertTrue(calls)
-            self.assertEqual(result['calls'].count('image_quality_v2'),1)
+            self.assertEqual(result['calls'].count('vision_quality'),1)
             self.assertEqual(result['writer'].uploads,1)
             self.assertTrue(result['result']['content_validation']['ok'])
 
@@ -82,7 +82,11 @@ class RepairBeforeReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             result,calls=self.workflow(Path(d),quality='identity')
             self.assertTrue(calls)
-            self.assertEqual(result['calls'].count('image_quality_v2'),1)
+            attempts=json.loads((result['root']/'v2_quality.json').read_bytes())['items']
+            reviewed=[item for item in attempts if item.get('judgement')]
+            self.assertTrue(reviewed)
+            self.assertTrue(all(item['quality_status']=='FAIL_IDENTITY' for item in reviewed))
+            self.assertFalse(any(item.get('route')=='residual' for item in attempts))
             self.assertEqual(result['writer'].uploads,0)
             self.assertEqual(result['product']['images']['main'],result['original']['images']['main'])
 
@@ -90,7 +94,7 @@ class RepairBeforeReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             result,calls=self.workflow(Path(d),quality=True)
             self.assertTrue(calls)
-            self.assertGreaterEqual(result['calls'].count('image_quality_v2'),1)
+            self.assertGreaterEqual(result['calls'].count('vision_quality'),1)
             self.assertLessEqual(len(calls),2)
             self.assertEqual(result['writer'].uploads,0)
 

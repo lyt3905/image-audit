@@ -137,7 +137,7 @@ class V2CompletionTests(unittest.TestCase):
             client,calls=helper.client(lambda m,i:observation(i,visual_class='TOY_WITH_RETAIL_BOX',retail_box_status='PRESENT',retail_box_bbox=[.1,.1,.3,.4],box_relation='POSSIBLY_SAME_PRODUCT'))
             result=helper.decide(client)
             self.assertEqual(result['decision'],'KEEP')
-            self.assertEqual(result['results'][0]['box_relation'],'POSSIBLY_SAME_PRODUCT')
+            self.assertEqual(result['results'][0]['retail_box_status'],'PRESENT')
             self.assertEqual(len(calls),1)
             helper.item['purpose']='uncertain-packaging-control'
             client,calls=helper.client(lambda m,i:observation(i,retail_box_status='UNCERTAIN',box_relation='POSSIBLY_SAME_PRODUCT'))
@@ -156,8 +156,8 @@ class V2CompletionTests(unittest.TestCase):
                     client,calls=helper.client(lambda m,i:observation(i,watermarks=[dict(kind=kind,bbox=[.1,.1,.2,.2],confidence=.95,preserve_overlap_risk='LOW')]))
                     result=helper.decide(client)
                     self.assertEqual(result['decision'],'KEEP')
-                    self.assertEqual(result['observation']['watermarks'],[dict(kind=kind,bbox=[.1,.1,.2,.2],confidence=.95,preserve_overlap_risk='LOW')])
-                    self.assertEqual([row['watermarks'] for row in result['results']],[result['observation']['watermarks']])
+                    self.assertNotIn('watermarks',result['observation'])
+                    self.assertEqual([row['decision'] for row in result['results']],['KEEP'])
                     self.assertEqual(len(calls),1)
                 finally:helper.doCleanups()
 

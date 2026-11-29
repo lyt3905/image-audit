@@ -49,7 +49,7 @@ def run_fake(root,scenario='twin',*,with_title=False):
     other=Image.fromarray(np.random.default_rng(169).integers(20,235,(1000,1000,3),dtype=np.uint8))
     source=clean.copy();draw=ImageDraw.Draw(source)
     if scenario == 'twin':
-        draw.rectangle((15, 935, 130, 965), fill='red')
+        draw.text((20,940),'STORE',fill='red')
     elif scenario == 'frame':
         draw.rectangle((0,875,1000,1000),fill='red');draw.rectangle((0,0,180,120),fill='red');draw.rectangle((790,0,1000,110),fill='red')
     elif scenario=='repair':
@@ -65,9 +65,12 @@ def run_fake(root,scenario='twin',*,with_title=False):
         descriptionJson=json.dumps([dict(type='text',text='Preserve text',style={'color':'red'}),dict(type='image',url='https://fake/alias'),dict(type='text',shopFooter=True,text='Preserve footer'),dict(type='image',url='https://never-fetch/footer')]))
     counters=dict(saves=0,uploads=0,independent_reads=0,independent_readbacks=0,model_calls=0)
     writer=FakeWriter(product,assets,counters);reader=writer.readonly_client()
-    manager=JobManager(root/'jobs');job=manager.create(1,7,dict(ai_requests=80,full_resolution_images=40),mode='auto_apply',image_workflow='v2',image_options=dict(rights='OWNED_OR_LICENSED'),model_budget=dict(mode='RECORD_ONLY',usage_source='FAKE_TRANSPORT'))
-    directory=manager.directory(job['job_id']);budget=BudgetManager(job['budget'],directory/'budget.sqlite')
     source_sha=hashlib.sha256(assets['https://fake/source']).hexdigest()
+    mark_box=[.015,.935,.065,.965]
+    rules=[dict(source=source_sha,stamp=source_sha,style='dp-red',bbox=mark_box,
+                status='active',source_only=True)] if scenario in {'twin','repair'} else []
+    manager=JobManager(root/'jobs');job=manager.create(1,7,dict(ai_requests=80,full_resolution_images=40),mode='auto_apply',image_workflow='v2',image_options=dict(rights='OWNED_OR_LICENSED'),model_budget=dict(mode='RECORD_ONLY',usage_source='FAKE_TRANSPORT'),fake_watermark_rules=rules)
+    directory=manager.directory(job['job_id']);budget=BudgetManager(job['budget'],directory/'budget.sqlite')
     def transport(model,item,context):
         if model!='deepseek-v4.1-flash':raise AssertionError('Unexpected model')
         if 'descriptionJson' in context:raise AssertionError('Body text leaked')
@@ -80,6 +83,9 @@ def run_fake(root,scenario='twin',*,with_title=False):
             from mye_c_automation.ai_judge.image_quality_v2 import CHECKS
             value = dict(decision='MATCH', abstain=False, checks=dict.fromkeys(CHECKS, True),
                          residual_watermarks=[], reason='Synthetic quality result')
+        elif phase == 'vision_blind_read':
+            count=sum(part.get('text','').startswith('CROP_') for part in item['messages'][0]['content'])
+            value=dict(readings=[dict(position=i,status='UNREADABLE',text='') for i in range(1,count+1)])
         elif phase == 'vision_planning':
             boxes = [[.01, .93, .15, .97]] if scenario == 'repair' else [
                 [0, 0, .18, .12], [.79, 0, 1, .11], [0, .875, 1, 1]]
@@ -88,13 +94,16 @@ def run_fake(root,scenario='twin',*,with_title=False):
                           content_type='TEXT', bbox=box) for i, box in enumerate(boxes)]
             value = dict(watermarks=marks, preserve_regions=[], reason='Synthetic store text')
         elif phase == 'vision_initial':
-            action = 'DELETE' if dirty and scenario == 'frame' else 'REMOVE_TEXT' if dirty else 'KEEP'
+            action = 'DELETE' if dirty and scenario == 'frame' else 'KEEP'
             value = dict(decision=action, visual_class='TOY_PRODUCT', retail_box_status='ABSENT',
                          sku_suitability=dict(is_toy_photo=True, is_retail_box_photo=False,
                                               recommended_group='WITHOUT_RETAIL_BOX'),
                          abstain=False, reason='Synthetic initial result')
         else:
             raise AssertionError(f'Unexpected Fake task: {phase}')
+        if item.get('whole_image_overlay_scan'):
+            regions=[dict(bbox=mark_box,content_type='TEXT')] if phase=='vision_initial' and dirty and rules else []
+            value['overlay_scan']=dict(status='PRESENT' if regions else 'NONE',regions=regions)
         return dict(choices=[dict(finish_reason='stop', message=dict(content=json.dumps(value)))])
     judge=JudgeClient(budget,directory/'judge_cache',transport=transport,retries=0)
     def download(url,path):Path(path).write_bytes(assets[url])

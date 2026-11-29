@@ -1,0 +1,47 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>跨商品笔画复测</title><style>*{box-sizing:border-box}body{max-width:860px;margin:auto;padding:24px;background:#f6f8f5;color:#16382e;font:16px/1.6 system-ui}section{background:white;border:1px solid #cbd6ce;padding:16px;margin:16px 0;border-radius:8px}button,input,select{font:inherit}button{padding:6px 14px}label{display:block;margin:8px 0}input[type=number]{width:155px}a{color:#166546}p[role=status]{min-height:1.5em}</style>
+<main><a href="/global?view=active">返回已确认样式</a><h1 id="title"></h1>
+<p><a id="brush">编辑水印笔画</a></p>
+<section><h2>选择复测商品</h2><p>每次选同一家店的两到三个不同商品。复测会调用已配置的图片审核模型，在本机商品副本上验证和回读。</p>
+<label>图片来源 <select id="mode"><option value="library">库内已知同款水印</option><option value="files">从本机选择新的商品原图</option></select></label>
+<div id="library"></div><div id="files" hidden><p>请核对商品确实属于当前样式的店铺，并使用未做过模板的商品原图。每张最多 8 MiB。</p></div>
+<button id="run">开始复测</button><p role="status" id="status"></p></section>
+<section><h2>复测记录</h2><div id="history"></div></section></main><script>
+const form=__FORM__;
+const el=id=>document.getElementById(id);
+el('title').textContent=form.label+' · 跨商品复测';
+el('brush').href='/strokes/'+encodeURIComponent(form.key);
+const fields=[];
+for(const item of form.cases){
+ const line=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.checked=true;
+ line.append(box,document.createTextNode(' 商品 '+item.pid));el('library').append(line);fields.push([item,box]);
+}
+const uploads=[];
+for(let i=0;i<3;i++){
+ const line=document.createElement('label'), pid=document.createElement('input'),file=document.createElement('input');
+ pid.type='number';pid.min='1';pid.placeholder='商品编号';file.type='file';file.accept='image/png,image/jpeg,image/webp';
+ line.append(pid,' ',file);el('files').append(line);uploads.push([pid,file]);
+}
+if(fields.length<2){el('library').append('库内可用的独立商品不足两件，请从本机选图。');el('mode').value='files'}
+function change(){const local=el('mode').value==='files';el('library').hidden=local;el('files').hidden=!local}
+change();el('mode').onchange=change;
+function status(t){el('status').textContent=t}
+if(!form.eligible){el('run').disabled=true;status('请先确认来源店铺和跨图使用范围，并保存笔画。')}
+async function post(path,data){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Review-Token':form.token},body:JSON.stringify({key:form.key,version:form.version,...data})});
+ const result=await response.json();if(!response.ok)throw Error(result.error);location.href='/stroke-result/'+result.run}
+function encoded(f){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(Error('图片读取失败'));reader.readAsDataURL(f)})}
+el('run').onclick=async()=>{el('run').disabled=true;status('正在准备复测…');try{
+ let cases=[];
+ if(el('mode').value==='library'){cases=fields.filter(([,b])=>b.checked).map(([r])=>({pid:r.pid,sha:r.sha}))}
+ else{for(const [p,input] of uploads){const file=input.files[0];if(!file&&!p.value)continue;
+ if(!file||!Number.isSafeInteger(Number(p.value))||Number(p.value)<1)throw Error('每张图都要填写有效商品编号');
+ if(file.size>8*1024*1024)throw Error('每张图最大 8 MiB');cases.push({pid:Number(p.value),data:await encoded(file)})}}
+ if(cases.length<2||cases.length>3)throw Error('请选择两个或三个不同商品');
+ await post('/stroke-trial-start',{cases});
+ }catch(e){status(e.message);el('run').disabled=false}};
+if(!form.history.length)el('history').textContent='暂无复测记录。';
+for(const h of form.history){const line=document.createElement('p'),a=document.createElement('a');
+ a.href='/stroke-result/'+h.run;a.textContent=new Date(h.started).toLocaleString()+' · '+h.status;line.append(a);
+ if(h.status!=='已完成'){const b=document.createElement('button');b.textContent='继续运行';b.onclick=async()=>{b.disabled=true;try{await post('/stroke-trial-resume',{run:h.run})}catch(e){status(e.message);b.disabled=false}};line.append(' ',b)}
+ el('history').append(line)}
+</script></html>

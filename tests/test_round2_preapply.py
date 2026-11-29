@@ -4,13 +4,13 @@ from test_local_execution import ApplyTests
 from mye_c_automation.executor.local import LocalExecutor
 
 class PreApplyRegression(unittest.TestCase):
- def test_seven_images_rejected_before_save(self):
+ def test_empty_main_pool_rejected_before_save(self):
   with tempfile.TemporaryDirectory() as root:
    helper=ApplyTests(); w,p=helper.fixture(root)
-   p['desired']={'images':dict(w.data['images'],main=['a']*7)}
-   try: LocalExecutor(w,root).execute(p,helper.confirm(p))
-   except ValueError: pass
-   assert w.calls == 0
+   p['desired']={'images':dict(w.data['images'],main=[])}
+   with self.assertRaises(ValueError):
+    LocalExecutor(w,root).execute(p,helper.confirm(p))
+   self.assertEqual(w.calls,0)
 
 class MorePreApply(unittest.TestCase):
  def test_protected_field(self):

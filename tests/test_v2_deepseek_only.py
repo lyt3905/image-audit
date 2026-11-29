@@ -22,8 +22,8 @@ class DeepSeekOnlyTests(unittest.TestCase):
         client,calls=self.client(reply)
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
-        self.assertEqual(result['observation']['product_identity']['structure_match'],'NO')
-        self.assertEqual(result['observation']['field_confidences']['product_identity'],.2)
+        self.assertNotIn('product_identity',result['observation'])
+        self.assertNotIn('field_confidences',result['observation'])
         self.assertEqual([m for m,_ in calls],['deepseek-v4.1-flash'])
         self.assertFalse(result['second_model_called'])
         self.assertEqual(result['models'],['deepseek-v4.1-flash'])
@@ -76,7 +76,7 @@ class DeepSeekOnlyTests(unittest.TestCase):
             client.cache=client.result_cache.root;client.cache.mkdir(exist_ok=True)
             result=self.decide(client)
             self.assertEqual(result['decision'],'KEEP' if 'confidence' in changes else 'REVIEW')
-            if 'confidence' in changes:self.assertEqual(result['observation']['confidence'],changes['confidence'])
+            if 'confidence' in changes:self.assertNotIn('confidence',result['observation'])
             self.assertEqual(len(calls),1)
 
     def test_fake_repair_save_and_readback_use_only_deepseek(self):

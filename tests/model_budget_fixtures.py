@@ -16,6 +16,13 @@ def request_with_fake_budget(client,model,item,context):
     # These request-generation fixtures intentionally return {}. The real
     # ledger must stop for missing usage; the original wire assertions still run.
     from mye_c_automation.budget_manager import BudgetExceeded
-    try:return client._request(model,item,dict(context,pid=1))
+    try:
+        if item.get('task_type')=='image_quality_v2':
+            from hashlib import sha256
+            from PIL import Image
+            photo=client.cache/'wire-fixture.png'
+            Image.new('RGB',(32,32),'white').save(photo)
+            return client.request_vision_phase('quality',dict(item,local=str(photo),sha256=sha256(photo.read_bytes()).hexdigest()),dict(context,pid=1))
+        return client._request(model,item,dict(context,pid=1))
     except BudgetExceeded as exc:
         if str(exc)!='MODEL_USAGE_MISSING_OR_INVALID':raise

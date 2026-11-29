@@ -25,15 +25,15 @@ class TextColorPolicyTests(unittest.TestCase):
         client, _=self.client(reply)
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
-        self.assertEqual([r['product_identity']['color_match'] for r in result['results']],['UNKNOWN'])
+        self.assertTrue(all('product_identity' not in r for r in result['results']))
 
     def test_unknown_text_low_confidence_is_kept_without_fabricating_owner(self):
         fields=dict(visual_class=.9,product_identity=.9,box_relation=.9,watermark_ownership=.3,sku_suitability=.9)
         client, _=self.client(lambda m,i:observation(i,watermarks=[unknown_mark()],field_confidences=fields))
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
-        self.assertEqual(result['observation']['watermarks'][0],unknown_mark())
-        self.assertEqual(result['observation']['field_confidences']['watermark_ownership'],.3)
+        self.assertNotIn('watermarks',result['observation'])
+        self.assertNotIn('field_confidences',result['observation'])
 
     def test_creator_text_keeps_single_observation(self):
         def reply(model,item):
@@ -43,26 +43,26 @@ class TextColorPolicyTests(unittest.TestCase):
         client, _=self.client(reply)
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
-        self.assertEqual({m['owner'] for m in result['observation']['watermarks']},{'CREATOR'})
+        self.assertNotIn('watermarks',result['observation'])
         self.assertEqual(len(result['results']),1)
 
     def test_unknown_text_detected_by_one_model_only_is_kept(self):
         client, _=self.client(lambda m,i:observation(i,watermarks=[unknown_mark()] if m==client.models[0] else []))
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
-        self.assertEqual(result['observation']['watermarks'],[unknown_mark()])
+        self.assertNotIn('watermarks',result['observation'])
 
     def test_uncertain_product_identity_is_record_only(self):
         client, _=self.client(lambda m,i:observation(i,product_identity=dict(same_product_as_context='UNKNOWN',structure_match='YES',model_visible='NO',color_match='UNKNOWN')))
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
-        self.assertEqual(result['observation']['product_identity']['same_product_as_context'],'UNKNOWN')
+        self.assertNotIn('product_identity',result['observation'])
 
     def test_low_overall_confidence_is_not_raised(self):
         client, _=self.client(lambda m,i:observation(i,confidence=.79,watermarks=[unknown_mark()]))
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
-        self.assertEqual(result['observation']['confidence'],.79)
+        self.assertNotIn('confidence',result['observation'])
 
     def test_unknown_text_is_never_a_removal_target(self):
         from mye_c_automation.ai_judge.image_action_decision import validate

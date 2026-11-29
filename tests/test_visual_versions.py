@@ -75,13 +75,26 @@ def framed_observation(result,item):
 class VersionWorkflowTests(unittest.TestCase):
     def test_existing_clean_version_also_precedes_regeneration(self):
         with tempfile.TemporaryDirectory() as root,patch('mye_c_automation.image_repairs_v2.remove_text',side_effect=AssertionError('replacement first')):
-            s=workflow.V2WorkflowTests.scenario(self,root,['AI_REGENERATE','KEEP'],asset_images={0:FIXTURE/'framed.bin',1:FIXTURE/'clean.bin'},observation_transform=framed_observation)
+            s=self.scenario(root,source_action='AI_REGENERATE')
             self.assertEqual(s['product']['images']['main'][0],'https://fake/1')
             self.assertEqual(s['writer'].uploads,0);self.assertEqual(s['writer'].saves,1)
             self.assertNotIn('image_quality_v2',s['calls'])
 
     def scenario(self,root,candidate='clean',transform=None,source_action='REMOVE_TEXT',**kwargs):
-        return workflow.V2WorkflowTests.scenario(self,root,[source_action,'KEEP'],asset_images={0:FIXTURE/'framed.bin',1:FIXTURE/(candidate+'.bin')},observation_transform=framed_observation,product_transform=transform,**kwargs)
+        from PIL import Image
+        # The publication gate additionally requires exact pixels outside the
+        # approved targets. Keep both real photographs for the alignment tests.
+        with Image.open(FIXTURE/'clean.bin') as original, Image.open(FIXTURE/'framed.bin') as stamped:
+            image=original.convert('RGB')
+            box=(0,0,144,96)
+            image.paste(stamped.convert('RGB').crop(box),box)
+            framed=Path(root)/'within-seller-region.png'
+            image.save(framed)
+        def confirmed(row,item):
+            if item['sha256']==hashlib.sha256(framed.read_bytes()).hexdigest():
+                row['watermarks']=[dict(overlay(),bbox=[0,0,.18,.12],owner='THIRD_PARTY_STORE',action='REMOVE_TEXT')]
+            return row
+        return workflow.V2WorkflowTests.scenario(self,root,[source_action,'KEEP'],asset_images={0:framed,1:FIXTURE/(candidate+'.bin')},observation_transform=confirmed,product_transform=transform,**kwargs)
 
     def test_verified_clean_version_replaces_before_delete_or_inpaint(self):
         with tempfile.TemporaryDirectory() as root,patch('mye_c_automation.image_repairs_v2.remove_text',side_effect=AssertionError('replacement must precede repair')):
@@ -102,7 +115,7 @@ class VersionWorkflowTests(unittest.TestCase):
             judgements=json.loads((s['root']/'full_ai_judgements.json').read_text())
             original=next(r for r in judgements.values() if r['decision']=='DELETE')
             self.assertEqual(original['results'][0]['decision'],'DELETE')
-            self.assertEqual(original['observation'],original['results'][0])
+            self.assertEqual({k:original['observation'][k] for k in original['results'][0]},original['results'][0])
             self.assertEqual(original['policy_adjustments'],[])
 
     def test_no_clean_version_small_overlay_is_locally_repaired(self):

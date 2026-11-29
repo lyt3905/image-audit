@@ -1,5 +1,8 @@
 @echo off
 setlocal
+set "POWERSHELL_TELEMETRY_OPTOUT=1"
+set "DOTNET_CLI_TELEMETRY_OPTOUT=1"
+set "OTEL_SDK_DISABLED=true"
 set "MYEC_PYTHON=%~dp0.venv\Scripts\python.exe"
 if not exist "%MYEC_PYTHON%" (
   echo Python environment missing. See README.md for installation.

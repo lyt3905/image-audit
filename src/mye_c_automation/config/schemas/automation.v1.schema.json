@@ -43,6 +43,10 @@
     "delete_decorated_composites": {
       "type": "boolean"
     },
+    "allow_main_excess_in_scheduled_audit": {
+      "type": "boolean",
+      "default": false
+    },
     "trim_seven_main_before_audit": {
       "type": "boolean",
       "default": true

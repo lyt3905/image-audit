@@ -126,8 +126,8 @@ def compile_mutation(product: dict[str, Any], plan: dict[str, Any], resolve: Cal
     if "images" in desired:
         for pool, refs in desired["images"].items():
             final_pools[pool] = [resolve(ref) for ref in refs]
-    if not 1 <= len(final_pools["main"]) <= 6:
-        raise ApplyError("final main pool must contain 1..6 images")
+    if not final_pools["main"]:
+        raise ApplyError("final main pool must contain at least one image")
     if len(set(final_pools["main"])) != len(final_pools["main"]):
         raise ApplyError("final main pool contains duplicate URLs")
 

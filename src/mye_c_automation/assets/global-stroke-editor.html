@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>标注水印笔画</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f5f2;color:#162925;font:16px/1.5 "Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1180px;margin:auto;padding:24px}h1{margin:0;font-size:24px}section,details{background:white;border:1px solid #ccd7cf;border-radius:10px;padding:16px;margin:14px 0}
+.controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}button,select,input{font:inherit}button,select{border:1px solid #9cafaa;background:#fff;color:#17392e;border-radius:5px;padding:5px 12px;cursor:pointer}
+button[aria-pressed=true],#save{background:#14634d;color:white}button:disabled{opacity:.48;cursor:default}
+#viewport{overflow:auto;padding:12px;background:#e5e9e7}canvas{display:block;image-rendering:pixelated;touch-action:none;cursor:crosshair}summary{cursor:pointer}#context{max-height:300px;max-width:100%}#count{font-variant-numeric:tabular-nums}#status{min-height:1.5em}input[type=range]{vertical-align:middle;width:85px}details img{margin-top:10px}
+</style>
+<main><a href="/watermarks">← 返回水印工作台</a><h1 id="title">标注水印笔画</h1><p>把需要擦除的文字涂成青色。可用「选同色」点击字的实心部分，再用画笔或橡皮修边。字母中间的空洞应留出。</p>
+<section><div class="controls" aria-label="标注工具"><button id="brush">画笔</button><button id="erase">橡皮</button><button id="color">选同色</button>
+<label>笔宽 <input id="width" type="range" min="1" max="20" value="3"><output id="widthValue">3</output> 像素</label>
+<label>颜色容差 <input id="tolerance" type="range" min="8" max="160" value="80"><output id="toleranceValue">80</output></label></div>
+<div class="controls"><label>放大 <select id="zoom"><option value="1">1×</option><option selected value="2">2×</option><option value="3">3×</option><option value="4">4×</option></select></label>
+<button id="grow">加宽一圈</button><button id="undo">撤销</button><label><input type="checkbox" id="overlay" checked> 显示笔画</label><span id="count"></span></div>
+<div id="viewport"><canvas id="sheet" aria-label="水印原图裁片，拖动标注笔画"></canvas></div>
+<div class="controls"><button id="save" disabled>保存笔画</button><a id="trial" hidden>用其他商品图复测</a><a id="receipts" hidden>查看重审记录</a><button id="checkStatus" hidden>查看即时重审进度</button><span id="status" role="status">正在读取原图…</span></div></section>
+<details><summary>查看整张商品原图</summary><img id="context" alt="商品原图"></details></main>
+<script>
+const form=__FORM__;
+const el=id=>document.getElementById(id), canvas=el('sheet'), ctx=canvas.getContext('2d',{willReadFrequently:true});
+const image=new Image(), history=[];
+let ink, source, mode='brush', pointer=null, prev=null, pending=false, saved=false;
+el('receipts').href='/watermarks?stage=rechecks&item='+encodeURIComponent(form.key);el('receipts').hidden=!form.bits;
+el('trial').href='/stroke-trial/'+encodeURIComponent(form.key);
+el('trial').hidden=!form.bits;el('checkStatus').hidden=!form.bits;el('checkStatus').onclick=progress;
+if(form.draft)el('save').textContent='保存标注并重审等待图片';
+el('title').textContent=form.label+' · 标注笔画';
+el('context').src='/original/'+encodeURIComponent(form.sample);
+function tool(name){mode=name;for(const k of ['brush','erase','color'])el(k).setAttribute('aria-pressed',k===mode)}
+for(const k of ['brush','erase','color'])el(k).onclick=()=>tool(k);
+tool('brush');
+function zoom(){canvas.style.width=canvas.width*Number(el('zoom').value)+'px';canvas.style.height=canvas.height*Number(el('zoom').value)+'px'}
+el('zoom').onchange=zoom;
+for(const k of ['width','tolerance'])el(k).oninput=()=>el(k+'Value').value=el(k).value;
+function refresh(){
+ if(!ink)return;
+ const pic=new ImageData(new Uint8ClampedArray(source.data),canvas.width,canvas.height);
+ let count=0;
+ for(let i=0;i<ink.length;i++)if(ink[i]){count++;if(el('overlay').checked){const j=i*4;pic.data[j]*=.22;pic.data[j+1]=170+pic.data[j+1]*.25;pic.data[j+2]=180+pic.data[j+2]*.25}}
+ ctx.putImageData(pic,0,0);el('count').textContent=count+' 个像素';el('save').disabled=saved||pending||count===0||count===ink.length;el('undo').disabled=saved||pending||!history.length;
+}
+el('overlay').onchange=refresh;
+function remember(){if(history.length>=16)history.shift();history.push(ink.slice());el('status').textContent='尚未保存'}
+el('undo').onclick=()=>{if(history.length&&!pending&&!saved){ink=history.pop();refresh()}};
+el('grow').onclick=()=>{if(!ink||pending||saved||!ink.some(Boolean))return;remember();const old=ink.slice(),w=canvas.width;
+ for(let i=0;i<old.length;i++)if(old[i]){if(i%w)ink[i-1]=1;if(i%w<w-1)ink[i+1]=1;if(i>=w)ink[i-w]=1;if(i+w<old.length)ink[i+w]=1}refresh()};
+function point(e){const b=canvas.getBoundingClientRect();return [Math.min(canvas.width-1,Math.max(0,Math.floor((e.clientX-b.left)*canvas.width/b.width))),Math.min(canvas.height-1,Math.max(0,Math.floor((e.clientY-b.top)*canvas.height/b.height)))]}
+function dab(x,y){const r=(Number(el('width').value)-1)/2,w=canvas.width;for(let j=Math.max(0,Math.floor(y-r));j<=Math.min(canvas.height-1,Math.ceil(y+r));j++)
+ for(let i=Math.max(0,Math.floor(x-r));i<=Math.min(w-1,Math.ceil(x+r));i++)if((i-x)**2+(j-y)**2<=(r+.25)**2)ink[j*w+i]=mode==='erase'?0:1}
+function line(p){const dx=p[0]-prev[0],dy=p[1]-prev[1],steps=Math.max(1,Math.abs(dx),Math.abs(dy));for(let i=0;i<=steps;i++)dab(Math.round(prev[0]+i*dx/steps),Math.round(prev[1]+i*dy/steps));prev=p;refresh()}
+canvas.onpointerdown=e=>{if(!ink||saved||pending||pointer!==null||e.button!==0)return;e.preventDefault();remember();el('overlay').checked=true;
+ const p=point(e);if(mode==='color'){const a=source.data,j=(p[1]*canvas.width+p[0])*4,v=Number(el('tolerance').value);
+ for(let i=0;i<ink.length;i++){const k=i*4;if(Math.max(Math.abs(a[k]-a[j]),Math.abs(a[k+1]-a[j+1]),Math.abs(a[k+2]-a[j+2]))<=v)ink[i]=1}refresh();return}
+ pointer=e.pointerId;canvas.setPointerCapture(pointer);prev=p;line(p)};
+canvas.onpointermove=e=>{if(e.pointerId===pointer)line(point(e))};
+canvas.onpointerup=e=>{if(e.pointerId===pointer){line(point(e));pointer=null}};
+canvas.onpointercancel=()=>{pointer=null};
+el('save').onclick=async()=>{if(!ink||pending||saved)return;pending=true;refresh();
+ const packed=new Uint8Array(Math.ceil(ink.length/8));for(let i=0;i<ink.length;i++)if(ink[i])packed[i>>3]|=1<<(i%8);
+ let raw='';for(let i=0;i<packed.length;i+=8192)raw+=String.fromCharCode(...packed.subarray(i,i+8192));
+ try{const res=await fetch('/stroke-save',{method:'POST',headers:{'X-Review-Token':form.token,'Content-Type':'application/json'},body:JSON.stringify({key:form.key,version:form.version,bits:btoa(raw)})});
+ const data=await res.json();if(!res.ok)throw Error(data.error);saved=true;if(data.next_url){location.assign(data.next_url);return}el('receipts').hidden=false;el('trial').hidden=false;el('checkStatus').hidden=false;el('status').textContent='已保存 '+data.pixels+' 个笔画像素；系统将自动核对等待中的商品图。';progress()}
+ catch(e){el('status').textContent=e.message}finally{pending=false;refresh()}};
+async function progress(){
+ try{const response=await fetch('/approval-status/'+encodeURIComponent(form.key));if(!response.ok)return;
+ const rows=(await response.json()).updates;if(!rows.length){el('status').textContent='标注已保存，当前没有登记的待重审任务。';return}
+ const row=rows[0],outcome=row.outcome;
+ if(row.complete){const pids=outcome.pids||[];el('status').textContent=pids.length?'即时重审已处理商品 '+pids.join('、')+'。':'已核对，目前没有仍在等待且匹配的商品图。';return}
+ if(outcome.status&&outcome.status!=='OK'){el('status').textContent='标注已保存，重审待恢复：'+(outcome.reason||outcome.status);return}
+ el('status').textContent='标注已保存，正在核对等待中的商品图…';setTimeout(progress,2500)
+ }catch(e){el('status').textContent='标注已保存，请重新打开审核工具查看进度。'}}
+image.onload=()=>{canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;ctx.drawImage(image,0,0);source=ctx.getImageData(0,0,canvas.width,canvas.height);ink=new Uint8Array(canvas.width*canvas.height);
+ if(form.bits){const data=atob(form.bits);for(let i=0;i<ink.length;i++)ink[i]=(data.charCodeAt(i>>3)>>(i%8))&1}
+ zoom();refresh();el('status').textContent=form.bits?'已载入已有标注':'等待标注'};
+image.onerror=()=>el('status').textContent='无法核对原图裁片，请刷新页面。';
+image.src=form.draft?'/draft-crop/'+form.token:'/stroke-crop/'+encodeURIComponent(form.key)+'?'+form.version;
+</script></html>

@@ -21,7 +21,7 @@ def fingerprint(value):
 def gpu_ocr():
     try:
         from onnxruntime import get_available_providers
-        from rapidocr_onnxruntime import RapidOCR
+        from mye_c_automation.ocr_runtime import create_ocr
     except ImportError as exc:
         raise ValueError('OCR_GPU_RUNTIME_UNAVAILABLE') from exc
 
@@ -35,7 +35,7 @@ def gpu_ocr():
 
     options = {f'{stage}_use_{flag}': True for stage in ('det', 'cls', 'rec')}
     try:
-        engine = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, **options)
+        engine = create_ocr(intra_op_num_threads=2, inter_op_num_threads=1, **options)
         sessions = (engine.text_det.infer.session, engine.text_cls.infer.session,
                     engine.text_rec.session.session)
         if any(session.get_providers()[:1] != [provider] for session in sessions):

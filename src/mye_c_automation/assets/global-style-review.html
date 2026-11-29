@@ -1,0 +1,58 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>全局水印审核</title>
+<style>
+body{font:16px/1.5 system-ui;margin:0;background:#f7f8fa;color:#233349}main{max-width:1120px;margin:auto;padding:18px}header,nav,footer{display:flex;gap:10px;align-items:center;flex-wrap:wrap}button,select{font:inherit;padding:5px 10px}article{display:grid;grid-template-columns: minmax(300px,2fr) minmax(210px,1fr);gap:16px;margin:12px 0}figure{margin:0;position:relative;align-self:start;touch-action:none}figure img{width:100%;display:block;user-select:none}aside img{max-width:100%;max-height:110px;display:block;background:#e1e4e8;margin:4px 0}.box{position:absolute;border:2px solid #e75022;box-sizing:border-box;color:white;text-shadow:0 1px 2px #000;pointer-events:none}.focus{border-color:#06a98d}.picked{background:#173f60;color:white}footer{position:sticky;bottom:0;background:#f7f8fa;padding:12px 0}#status{min-height:24px}h1{font-size:24px}@media(max-width:700px){article{display:block}}
+</style><main><a href="/watermarks">← 返回水印工作台</a><header><h1>全局水印审核</h1><select id="filter"><option value="review">历史去除 · 需要重标</option><option value="pending">新发现 · 待审核</option><option value="active">已确认去除</option><option value="rejected">不通过</option></select></header>
+<nav><button id="prev">上一组</button><select id="groups"></select><button id="next">下一组</button><span id="groupCount"></span></nav>
+<p id="instructions">当前组共用一个决定。需要调整某一处时，选择该位置并在原图上拖框，只圈完整的店铺水印。</p><nav id="decisions"></nav><div id="pages"></div><footer><button id="save">保存已选</button><span id="status" role="status"></span></footer></main>
+<script>
+const data=__DATA__, token=__TOKEN__, revision=__REV__;
+const el=id=>document.getElementById(id), areas=el('pages'), choices=new Map(), crops=new Map(), complete=new Set(), refs=new Map(), profiles=new Map();
+const names={active:'确认去除',skip:'跳过',rejected:'不通过',review:'不完整'}, actions=Object.keys(names);
+let groups=[],idx=0,mark=null;
+const requestedView=new URLSearchParams(location.search).get('view');
+el('filter').value=['pending','review','active','rejected'].includes(requestedView)?requestedView:'review';
+function elem(tag,txt){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;return n}
+function group(){return groups[idx]||[]}
+function filter(){const map=new Map();for(const r of data){const view=r.status==='review'&&!r.historical?'pending':r.status;if(view!==el('filter').value)continue;const key=JSON.stringify([r.source_store,r.style]);if(!map.has(key))map.set(key,[]);map.get(key).push(r)}
+ groups=[...map.values()];idx=0;el('groups').replaceChildren(...groups.map((g,i)=>new Option(g[0].label+' · '+g.length,i)));draw()}
+function setAction(action){for(const r of group())choices.set(r.id,action);draw()}
+for(const [i,a] of actions.entries()){const b=elem('button',(i+1)+' '+names[a]);b.onclick=()=>setAction(a);el('decisions').append(b)}
+function profileFields(row, side) {
+ const values=profiles.get(row.id)||{source_store:row.source_store||'',reading_target:row.reading_target||'text',layout:row.layout||'any'};
+ const owner=elem('input'), ownerLabel=elem('label','来源店铺 ');
+ owner.value=values.source_store; owner.placeholder='未知可留空'; owner.maxLength=160;
+ const target=elem('select'), targetLabel=elem('label',' 盲读对象 ');
+ for(const [id,name] of Object.entries({text:'店铺文字',horizontal:'横向文字',diagonal_down:'从左上向右下的文字',diagonal_up:'从左下向右上的文字',graphic:'店铺图标',text_and_graphic:'文字和图标'}))target.add(new Option(name,id));
+ target.value=values.reading_target;
+ const layout=elem('select'), layoutLabel=elem('label',' 匹配布局 ');
+ layout.add(new Option('单处或多处','any'));layout.add(new Option('至少两处重复','repeated'));layout.value=values.layout;
+ function changed(){profiles.set(row.id,{source_store:owner.value.trim(),reading_target:target.value,layout:layout.value}); if(row.status==='active')choices.set(row.id,'active')}
+ owner.oninput=changed; target.onchange=changed; layout.onchange=changed; ownerLabel.append(owner);targetLabel.append(target);layoutLabel.append(layout);
+ side.append(ownerLabel,targetLabel,layoutLabel);
+}
+function rect(f,box,n,active){const [a,b,c,d]=box,s=elem('span',n);s.className='box'+(active?' focus':'');Object.assign(s.style,{left:a*100+'%',top:b*100+'%',width:(c-a)*100+'%',height:(d-b)*100+'%'});f.append(s);return s}
+function draw(){areas.replaceChildren();const rows=group();el('groups').value=idx;el('groupCount').textContent=groups.length?(idx+1)+' / '+groups.length:'暂无样本';
+ [...el('decisions').children].forEach((b,i)=>b.classList.toggle('picked',!!rows.length&&rows.every(r=>choices.get(r.id)===actions[i])));
+ const photos=new Map();for(const r of rows){if(!photos.has(r.source))photos.set(r.source,[]);photos.get(r.source).push(r)}
+ for(const list of photos.values()){const a=elem('article'),f=elem('figure'),photo=elem('img'),side=elem('aside');photo.src='/original/'+encodeURIComponent(list[0].sample);photo.draggable=false;f.append(photo);a.append(f,side);areas.append(a);
+ for(const [i,r] of list.entries()){rect(f,crops.get(r.id)||r.bbox,i+1,mark===r.id);profileFields(r,side);const b=elem('button','位置 '+(i+1)+' · 单独重框');b.onclick=()=>{mark=r.id;draw()};const label=elem('label'),cb=elem('input');cb.type='checkbox';cb.disabled=!crops.has(r.id);cb.checked=complete.has(r.id);cb.onchange=()=>cb.checked?complete.add(r.id):complete.delete(r.id);label.append(cb,document.createTextNode('新框含完整水印，可用于其他原图'));const sel=elem('select');sel.add(new Option(r.status==='active'?'沿用当前样式':'独立样式',''));const seen=new Set();for(const other of data){if(other.status==='active'&&(!other.source_store||!r.source_store||other.source_store===r.source_store)&&!seen.has(other.style)){seen.add(other.style);sel.add(new Option('与 '+other.label+' 同款',other.id))}}sel.value=refs.get(r.id)||'';sel.onchange=()=>refs.set(r.id,sel.value);side.append(b,label,sel,elem('p',r.reason||'已核对水印位置'));if(r.status==='active'){const brush=elem('a',r.manual_strokes?'编辑已标笔画':'涂水印笔画');brush.href='/strokes/'+encodeURIComponent(r.id);side.append(brush);if(r.manual_strokes){const trial=elem('a','跨商品复测与记录');trial.href='/stroke-trial/'+encodeURIComponent(r.id);side.append(' · ',trial)}}if(r.status==='review'){const pen=elem('button','涂笔画并确认');pen.onclick=async()=>{try{
+ const edit=Object.assign({},profiles.get(r.id)||{},{action:'active',bbox:crops.get(r.id)||r.bbox,complete:complete.has(r.id),reference:refs.get(r.id)||null});
+ const res=await fetch('/stroke-prepare',{method:'POST',headers:{'Content-Type':'application/json','X-Review-Token':token},body:JSON.stringify({revision,edits:{[r.id]:edit}})});
+ const reply=await res.json();if(!res.ok)throw Error(reply.error);location.href=reply.url}catch(e){el('status').textContent=e.message}};side.append(pen)}const old=elem('img');old.src='/sample/'+encodeURIComponent(r.sample);side.append(elem('small','旧裁图'),old);
+ photo.onerror=()=>{b.disabled=true;side.append(elem('p','原图暂不可用，无法重新框选'))};const rep=elem('canvas');side.append(elem('small','原图中的当前裁图'),rep);function paint(){const [l,t,rr,bb]=crops.get(r.id)||r.bbox;let w=(rr-l)*photo.naturalWidth,h=(bb-t)*photo.naturalHeight;if(!w||!h)return;rep.width=Math.max(1,Math.min(320,w));rep.height=Math.max(1,Math.round(h*rep.width/w));rep.style.maxWidth='100%';rep.getContext('2d').drawImage(photo,l*photo.naturalWidth,t*photo.naturalHeight,w,h,0,0,rep.width,rep.height)}photo.addEventListener('load',paint);if(photo.complete)paint()}
+ let start=null,preview=null;function pos(e){const box=f.getBoundingClientRect();return [Math.max(0,Math.min(1,(e.clientX-box.left)/box.width)),Math.max(0,Math.min(1,(e.clientY-box.top)/box.height))]}
+ function bounds(e){const [x,y]=pos(e);return [Math.min(x,start[0]),Math.min(y,start[1]),Math.max(x,start[0]),Math.max(y,start[1])]}
+ f.onpointerdown=e=>{if(!photo.naturalWidth||!list.some(r=>r.id===mark))return;start=pos(e);f.setPointerCapture(e.pointerId)};
+ f.onpointermove=e=>{if(!start)return;preview?.remove();preview=rect(f,bounds(e),'新框',true)};
+ f.onpointerup=e=>{if(!start)return;const box=bounds(e);start=null;if(box[2]-box[0]>.003&&box[3]-box[1]>.003){crops.set(mark,box);choices.set(mark,'active')}mark=null;draw()};f.onpointercancel=()=>{start=null;preview?.remove()}
+ }
+ el('status').textContent=choices.size?'已选 '+choices.size+' 处，待保存':'';
+}
+el('filter').onchange=filter;el('groups').onchange=e=>{idx=Number(e.target.value);mark=null;draw()};el('prev').onclick=()=>{idx=Math.max(0,idx-1);draw()};el('next').onclick=()=>{idx=Math.min(groups.length-1,idx+1);draw()};
+document.onkeydown=e=>{if(e.ctrlKey||e.altKey||e.metaKey||['SELECT','INPUT','TEXTAREA'].includes(e.target.tagName))return;if('1234'.includes(e.key)&&e.key.length===1){e.preventDefault();setAction(actions[Number(e.key)-1])}};
+el('save').onclick=async()=>{if(!choices.size)return;const edits={};for(const [key,action] of choices)edits[key]=Object.assign({action},profiles.get(key)||{},crops.has(key)?{bbox:crops.get(key),complete:complete.has(key),reference:refs.get(key)||null}:{});
+ try{const res=await fetch('/global-save',{method:'POST',headers:{'Content-Type':'application/json','X-Review-Token':token},body:JSON.stringify({revision,edits})});const reply=await res.json();if(!res.ok)throw Error(reply.error);location.reload()}catch(e){el('status').textContent=e.message}};
+filter();
+const requestedItem=new URLSearchParams(location.search).get('item');
+if(requestedItem){const index=groups.findIndex(group=>group.some(row=>row.id===requestedItem));if(index>=0){idx=index;el('groups').value=String(index);draw()}}
+</script></html>

@@ -202,6 +202,43 @@ def expected(before,plan):
     return result
 
 
+def preflight_readback_matches(expected, observed, plan):
+    """Allow the server to discard cutouts belonging to removed main images."""
+    wanted, actual = dict(expected), dict(observed)
+    wanted.pop('updatedAt', None)
+    actual.pop('updatedAt', None)
+    wanted_cutouts = wanted.get('mainImageCutouts')
+    actual_cutouts = actual.get('mainImageCutouts')
+    if isinstance(wanted_cutouts, dict) and isinstance(actual_cutouts, dict):
+        cleanup = plan['post_actions'][FIELD]
+        removed = set(cleanup.get('reference_urls', [cleanup['removed_url']]))
+        remaining = set(wanted['images']['main'])
+        allowed_missing = removed - remaining
+        wanted['mainImageCutouts'] = {
+            url: cutout for url, cutout in wanted_cutouts.items()
+            if url not in allowed_missing or url in actual_cutouts
+        }
+    return wanted == actual
+
+
+def retained_main_sku_backfills(expected, observed, plan):
+    """Recognize a saved removal with only new SKU links to retained main images."""
+    adjusted = deepcopy(observed)
+    before_rows = expected.get('skus') or []
+    after_rows = adjusted.get('skus') or []
+    if len(before_rows) != len(after_rows):
+        return []
+    retained = expected['images']['main']
+    indices = []
+    for index, (before_row, after_row) in enumerate(zip(before_rows, after_rows)):
+        url = after_row.get('skuImageUrl')
+        if ('skuImageUrl' in before_row and before_row['skuImageUrl'] is None
+                and isinstance(url, str) and url in retained):
+            after_row['skuImageUrl'] = None
+            indices.append(index)
+    return indices if indices and preflight_readback_matches(expected, adjusted, plan) else []
+
+
 def verify_snapshot(before,plan,after):
     wanted=expected(before,plan);actual=deepcopy(after)
     wanted.pop('updatedAt',None);actual.pop('updatedAt',None)

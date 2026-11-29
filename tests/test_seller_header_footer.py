@@ -49,6 +49,7 @@ class HeaderFooterTests(unittest.TestCase):
             (root/'full_audit_evidence_manifest.json').write_text(json.dumps({'files':[dict(path=n,sha256=hashlib.sha256((root/n).read_bytes()).hexdigest()) for n in files]}))
             original={p.name:p.read_bytes() for p in root.iterdir()}
             config=json.loads(resource_path('config/automation.v2.example.json').read_text());config['delete_decorated_composites']=True
+            config['allow_actions']['DELETE']=True
             policy=AutomationPolicy(config);job={'input_state_sha256':canonical_state_hash(product)}
             record_seller_reassessment(root,job,policy)
             _,results=verify_audit(root,job);self.assertEqual(results[digest]['decision'],'DELETE')

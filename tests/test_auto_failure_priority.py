@@ -10,7 +10,7 @@ class FailurePriorityTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as root,patch.object(LocalExecutor,'execute_auto',pending),patch('mye_c_automation.auto_workflow.verify_content',return_value={'ok':False,'items':[]}):
    result,_,_=AdditionalWorkflowTests().execute_case(root,crop=True)
    self.assertEqual(result['status'],'CONTENT_REVIEW_REQUIRED')
- def test_mixed_failure_halts_next_product(self):
+ def test_known_write_with_pending_review_allows_next_product(self):
   from mye_c_automation.batch_scheduler import run_batch
   from mye_c_automation.automation_policy import AutomationPolicy
   from test_auto_decision import CONFIG
@@ -21,4 +21,4 @@ class FailurePriorityTests(unittest.TestCase):
    def run_one(pid,shop):
     calls.append(pid);return AdditionalWorkflowTests().execute_case(root,crop=True,pid=pid)[0]
    result=run_batch([1,2],7,AutomationPolicy(CONFIG),run_one)
-   self.assertTrue(result['halted']);self.assertEqual(result['not_started'],[2]);self.assertEqual(calls,[1])
+   self.assertFalse(result['halted']);self.assertEqual(result['skipped_ids'],[1,2]);self.assertEqual(calls,[1,2])

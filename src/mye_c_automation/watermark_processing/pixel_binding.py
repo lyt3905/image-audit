@@ -166,29 +166,36 @@ def mask_coverage(mask, binding):
     return float(np.mean(mask[top:bottom,left:right][binding.strokes] > 0))
 
 
-def retained_strokes(candidate, bindings, *, source=None):
-    """A high fraction of original chromatic strokes still visible is positive evidence."""
+def retained_strokes(candidate, bindings, *, source):
+    """Find substantially unchanged text shapes. Leave altered traces to visual review."""
     retained = []
     for binding in bindings:
         left,top,right,bottom = binding.box
         patch = candidate[top:bottom,left:right]
-        response = _chroma(patch,binding.channel)
-        fraction = float(np.mean(response[binding.strokes] >= 23))
-        if fraction >= .65:
+        same_pixels = np.all(source[top:bottom,left:right] == patch,axis=2)
+        unchanged = binding.strokes & same_pixels
+        # Check the neighboring pixels too: a flat fill in the original ink
+        # color can match the stroke interiors even after the shape is gone.
+        nearby = cv2.dilate(binding.strokes.astype(np.uint8),np.ones((3,3),dtype=np.uint8)).astype(bool)
+        surroundings = nearby & ~binding.strokes
+        unchanged_surroundings = surroundings & same_pixels
+        fraction = float(np.mean(same_pixels[binding.strokes]))
+        if (fraction >= .80 and surroundings.any()
+                and np.mean(same_pixels[surroundings]) >= .80):
             retained.append(dict(binding.receipt(),retained_fraction=round(fraction,5)))
             continue
-        if source is None:
-            continue
         # Whole-line averages can hide a short legible fragment at either end.
-        # Use exact source pixels for this stricter local test so recolored
-        # backgrounds alone cannot count as unchanged watermark strokes.
-        unchanged = binding.strokes & np.all(source[top:bottom,left:right] == patch,axis=2)
         width = max(12,round(.06*(right-left)))
+        if width > right-left or unchanged.sum() < .045*binding.strokes.sum():
+            continue
         kernel = np.ones(width,dtype=np.int32)
         stroke_counts = np.convolve(binding.strokes.sum(axis=0),kernel,mode='valid')
         retained_counts = np.convolve(unchanged.sum(axis=0),kernel,mode='valid')
-        strong = (stroke_counts >= max(36,3*width)) & (retained_counts >= .70*stroke_counts)
-        if width <= right-left and strong.any() and unchanged.sum() >= .045*binding.strokes.sum():
+        neighbor_counts = np.convolve(surroundings.sum(axis=0),kernel,mode='valid')
+        retained_neighbors = np.convolve(unchanged_surroundings.sum(axis=0),kernel,mode='valid')
+        strong = ((stroke_counts >= max(36,3*width)) & (retained_counts >= .70*stroke_counts)
+                  & (neighbor_counts >= width) & (retained_neighbors >= .70*neighbor_counts))
+        if strong.any():
             start = int(np.argmax(np.where(strong,retained_counts,0)))
             retained.append(dict(binding.receipt(),retained_fraction=round(fraction,5),
                                  unchanged_segment=[left+start,top,left+start+width,bottom]))

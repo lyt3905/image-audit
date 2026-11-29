@@ -139,7 +139,7 @@ def prepare(directory,job,policy,quality_gate=None):
     candidates=plan_main_cleanup(root,product,images,planner.quality_gate.inspector,candidates,enabled=policy.permits('DELETE_REDUNDANT'))
     pending=[r for r in pending if r['item_id'] not in resolved]
     deleted={r['target']['index'] for r in candidates if r['action']=='DELETE_REDUNDANT' and r['target']['pool']=='main'}
-    if deleted and 1<=len(product.get('images',{}).get('main',[]))-len(deleted)<=6:handled.add('main_count_gt_6')
+    handled.add('main_count_gt_6')  # Ignore the retired rule in archived audit flags.
     for pair in flags.get('duplicates',[]):
         if pair.get('a') in deleted or pair.get('b') in deleted:continue
         item_id='DUP_MAIN_'+str(pair.get('a'))+'_'+str(pair.get('b'))

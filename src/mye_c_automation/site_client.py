@@ -64,6 +64,15 @@ class _SiteTransport:
         shop = data.get('selectedShopId') if isinstance(data, dict) else None
         if shop is None: raise ValueError('SHOP_CONTEXT_UNVERIFIED')
         return shop
+
+    def select_shop(self, shop):
+        if type(shop) is not int or shop <= 0:
+            raise ValueError('SHOP_SELECTION_INVALID')
+        if self.current_shop() == shop:
+            return
+        response = self.call('/api/admin/shops/current', {'shopId': shop}, method='PUT')
+        if not isinstance(response, dict) or response.get('success') is not True or self.current_shop() != shop:
+            raise ValueError('SHOP_SELECTION_UNVERIFIED')
     # 单例槽位：`Site.instance = Site.instance or Site()` 靠它，先置 None 才不会 AttributeError
     instance = None
 
@@ -347,8 +356,8 @@ _OCR = None
 def ocr_boxes(path, max_side=1100):
     global _OCR
     if _OCR is None:
-        from rapidocr_onnxruntime import RapidOCR
-        _OCR = RapidOCR()
+        from mye_c_automation.ocr_runtime import create_ocr
+        _OCR = create_ocr()
     img = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
     h, w = img.shape[:2]
     scale = 1.0

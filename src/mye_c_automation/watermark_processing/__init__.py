@@ -44,13 +44,9 @@ def process_watermarks(request,directory,*,lama=None,policy=None,algorithm=None,
             mask_for((parsed.pixels.shape[1],parsed.pixels.shape[0]),executed,image=parsed.pixels,
                 max_area=options['max_mask_area'],dilation=options['dilation'],inherited_mask=inherited,
                 allow_protected_overlap=options['protection_overlap_trial'])
-            # Previous masks may contain many distant components. Preserve their
-            # independent geometry rather than turning them into one huge ROI.
-            count,labels=cv2.connectedComponents((inherited>0).astype(np.uint8),8)
-            for index in range(1,count):
-                part=(labels==index).astype(np.uint8)*255
-                mark=dict(watermark_id='prior-mask-component-'+str(index),group_id='prior-mask')
-                masks.append(dict(instance=mark,mask=part,origin='BOUND_PREVIOUS_MASK_GEOMETRY_NOT_NEW_AI_OBSERVATION'))
+            # Only new residual geometry is inpainted. Keep the accumulated mask
+            # for the final original-to-candidate integrity check.
+            residual_mask=union.copy()
             union=np.maximum(union,inherited)
             result['inherited_mask_sha256']=sha(prior_mask);result['mask_source_sha256']=sha(mask_source)
         regions=WatermarkRegionManager().plan(parsed,masks,options)
@@ -65,6 +61,12 @@ def process_watermarks(request,directory,*,lama=None,policy=None,algorithm=None,
         if glyph_masks:
             from mye_c_automation.image_repairs_v2 import _uniform_background_cleanup
             result['uniform_background_cleanup_components']=_uniform_background_cleanup(parsed.pixels,output,np.maximum.reduce(glyph_masks))
+        if prior_mask is not None:
+            with Image.open(mask_source) as previous:
+                prior_pixels=np.asarray(previous.convert('RGB'))
+            output[residual_mask==0]=prior_pixels[residual_mask==0]
+            if sha(mask_source)!=result['mask_source_sha256']:
+                raise ValueError('RESIDUAL_SOURCE_UNBOUND')
         if parsed.source_path and sha(parsed.source_path)!=parsed.sha256:raise ValueError('ORIGINAL_CHANGED')
         path=root/'repaired.png'
         _new_image(path,np.dstack([output,parsed.rgba[:,:,3]]) if np.any(parsed.rgba[:,:,3]!=255) else output)

@@ -7,7 +7,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 STATES = 'CREATED PREFLIGHT AUDITED AI_PENDING AI_RESOLVED PLAN_READY VALIDATED DRY_RUN_PASSED APPLY_AUTHORIZED APPLIED APPLY_MATCHED STRUCTURE_CHECKED CONTENT_REVIEWED VERIFIED'.split()
-TERMINAL = {'NEEDS_REVIEW', 'FAILED', 'CANCELLED', 'BUDGET_EXCEEDED', 'STATE_DRIFT'}
+TERMINAL = {'NEEDS_REVIEW', 'FAILED', 'CANCELLED', 'BUDGET_EXCEEDED', 'STATE_DRIFT', 'FINAL_REVIEW_QUEUED'}
 
 def atomic_json(path, value):
     path = Path(path)
@@ -20,7 +20,7 @@ class JobManager:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
 
-    def create(self, pid, shop, budget, mode='read_only', templates_required=False, model_config=None, model_budget=None, image_workflow=None, image_options=None):
+    def create(self, pid, shop, budget, mode='read_only', templates_required=False, model_config=None, model_budget=None, image_workflow=None, image_options=None, *, fake_watermark_rules=None, watermark_sources=None, source_store=None):
         if type(pid) is not int or type(shop) is not int or min(pid, shop) <= 0:
             raise ValueError('positive PID/shop required')
         if mode not in {'read_only','audit','dry_run','apply','auto_apply'}:
@@ -35,6 +35,8 @@ class JobManager:
                'budget': dict(budget), 'input_state_sha256': None}
         if model_config is not None:job['model_config']=model_config
         if model_budget is not None:job['model_budget']=json.loads(json.dumps(model_budget,allow_nan=False))
+        if fake_watermark_rules is not None and (model_budget or {}).get('usage_source')!='FAKE_TRANSPORT':
+            raise ValueError('FAKE_WATERMARK_RULES_REQUIRE_FAKE_TRANSPORT')
         if image_workflow is not None:
             if image_workflow!='v2':raise ValueError('UNKNOWN_IMAGE_WORKFLOW')
             options={'rights':'OWNED_OR_LICENSED' if image_workflow=='v2' else 'RIGHTS_UNKNOWN','max_mask_area':.25}
@@ -51,7 +53,24 @@ class JobManager:
                 options['image_edit']=freeze_image_edit_config(options['image_edit'])
             from mye_c_automation.resources import validate_resource_json
             validate_resource_json(options,'image-options.v2.schema.json')
-            job.update(image_workflow='v2',image_options=options)
+            from .global_styles import job_policy
+            store_routing=source_store is not None or (model_budget is not None and model_budget.get('usage_source')!='FAKE_TRANSPORT')
+            if store_routing and source_store is None:
+                watermark_policy=job_policy([])
+            else:
+                watermark_policy=job_policy(fake_watermark_rules,source_store=source_store)
+            if store_routing:
+                job['watermark_routing']='source_store_v1'
+                if source_store is not None:
+                    job['watermark_store']=source_store
+            job.update(image_workflow='v2',image_options=options,**watermark_policy)
+        if watermark_sources is not None:
+            import re
+            if (mode!='auto_apply' or image_workflow!='v2' or not isinstance(watermark_sources,list)
+                    or not watermark_sources or any(not isinstance(key,str) or not re.fullmatch('[0-9a-f]{64}',key)
+                                                    for key in watermark_sources)):
+                raise ValueError('INVALID_WATERMARK_RECHECK_SCOPE')
+            job['watermark_sources']=sorted(set(watermark_sources))
         directory = self.root / job['job_id']
         directory.mkdir()
         atomic_json(directory / 'job.json', job)
@@ -103,6 +122,15 @@ class JobManager:
         if job['input_state_sha256'] not in (None, digest):
             raise ValueError('STATE_DRIFT')
         job['input_state_sha256'] = digest
+        if job.get('watermark_routing')=='source_store_v1':
+            from .source_store import resolve_store
+            store=resolve_store(product,self.root,job.get('account_fingerprint',''))
+            if 'watermark_store' not in job:
+                from .global_styles import job_policy
+                job.update(job_policy(source_store=store))
+            elif job['watermark_store']!=store:
+                raise ValueError('WATERMARK_SOURCE_STORE_CHANGED')
+            job['watermark_store']=store
         directory = self.directory(job_id)
         atomic_json(directory / 'job.json', job)
         atomic_json(directory / 'binding.json', {'sha256': hashlib.sha256(json.dumps(job, sort_keys=True).encode()).hexdigest()})

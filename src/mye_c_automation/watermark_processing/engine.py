@@ -7,6 +7,26 @@ import base64
 from pathlib import Path
 
 
+def _smooth_background(original,mask):
+    """Return a local RGB plane only when the unmasked neighborhood supports it."""
+    ys,xs = np.where(mask==0)
+    if len(xs)<48 or len(xs)<.40*mask.size:
+        return None
+    height,width = mask.shape
+    stride = max(1,len(xs)//4096)
+    ys,xs = ys[::stride],xs[::stride]
+    design = np.column_stack((np.ones(len(xs)),xs/width,ys/height))
+    samples = original[ys,xs].astype(float)
+    coefficients,_,rank,_ = np.linalg.lstsq(design,samples,rcond=None)
+    if rank!=3 or np.percentile(np.abs(design@coefficients-samples).max(axis=1),95)>7:
+        return None
+    ys,xs = np.where(mask>0)
+    target = np.column_stack((np.ones(len(xs)),xs/width,ys/height))
+    candidate = original.copy()
+    candidate[ys,xs] = np.clip(np.rint(target@coefficients),0,255).astype(np.uint8)
+    return candidate
+
+
 def _local_inpaint(original,mask,chosen,policy,lama,cache_dir):
     backend=(getattr(lama,'model_sha256',None) if chosen=='LAMA_INPAINT' else cv2.__version__)
     cache=None;key=None
@@ -72,10 +92,20 @@ class InpaintingEngine:
         for r in regions:
             for instance in r['instance_ids']:self.expected_instances[instance]=self.expected_instances.get(instance,0)+1
         for region in regions:
-            chosen,route=router.select(parsed,region,policy,algorithm,prefer_lama=lama is not None)
             x0,y0,x1,y1=region['roi'];original=parsed.pixels[y0:y1,x0:x1].copy();mask=region['mask'][y0:y1,x0:x1].copy()
             core_count=int(np.count_nonzero(mask))
             if region.get('tiled'):mask=union[y0:y1,x0:x1].copy()
+            background_trial = (algorithm is None and region.get('edge_recovered') and not region.get('tiled')
+                and core_count <= policy['opencv_max_mask_area']*union.size
+                and mask.size <= policy['opencv_max_roi_area']*union.size
+                and all(mark.get('subject_overlap') is not True and mark.get('opacity',1)>=1
+                        for mark in region['marks']))
+            plane = _smooth_background(original,mask) if background_trial else None
+            if plane is None:
+                chosen,route=router.select(parsed,region,policy,algorithm,prefer_lama=lama is not None)
+            else:
+                chosen,route='LOCAL_BACKGROUND_PLANE',dict(reason='VERIFIED_LOCAL_SMOOTH_BACKGROUND',
+                    mask_area=core_count/union.size,roi_area=mask.size/union.size)
             # Every batch starts from original context. Backend changes outside
             # its local mask are discarded, including all future instances.
             record=dict(region_id=region['region_id'],group_id=region['group_id'],instance_ids=region['instance_ids'],
@@ -85,7 +115,8 @@ class InpaintingEngine:
                 model_version=(getattr(lama,'model_sha256',None) or 'INJECTED_BACKEND') if chosen=='LAMA_INPAINT' else cv2.__version__,status='RUNNING')
             records.append(record)
             try:
-                candidate,hit,key=_local_inpaint(original,mask,chosen,policy,lama,cache_dir)
+                candidate,hit,key=(_local_inpaint(original,mask,chosen,policy,lama,cache_dir)
+                                   if plane is None else (plane,False,None))
                 hh,ww=mask.shape;yy,xx=np.indices(mask.shape)
                 feather=np.minimum(np.minimum(xx+1,ww-xx),np.minimum(yy+1,hh-yy)).astype(np.float32)
                 feather=np.minimum(feather/max(1,policy['tile_overlap_pixels']),1) if region.get('tiled') else np.ones(mask.shape,np.float32)

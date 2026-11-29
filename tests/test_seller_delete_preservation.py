@@ -4,6 +4,9 @@ from pathlib import Path
 from mye_c_automation.ai_judge.image_action_decision import apply_visual_rules,decide,reassess_seller_poster
 
 
+from test_v2_vision import staged_reply
+
+
 class SellerDeletePreservationTests(unittest.TestCase):
     def observation(self):
         return json.loads((Path(__file__).parent/'fixtures/seller_poster_5185/observation.json').read_text(encoding='utf-8'))
@@ -11,8 +14,8 @@ class SellerDeletePreservationTests(unittest.TestCase):
     def resolve(self,row):
         class Replay:
             models=('deepseek-v4.1-flash',)
-            def classify(self,*a,**kw):return dict(results=[copy.deepcopy(row)])
-        return decide(Replay(),dict(id=row['item_id']),{'pid':5185})
+            def request_vision_phase(self,phase,item,context):return dict(result=staged_reply(row,phase))
+        return decide(Replay(),dict(id=row['item_id'],sha256=row['image_sha256'],image_type=row['image_type'],evidence_ids=row['evidence_ids']),{'pid':5185})
 
     def test_real_5185_raw_delete_survives_both_program_gates(self):
         raw=self.observation();before=copy.deepcopy(raw)
@@ -20,7 +23,7 @@ class SellerDeletePreservationTests(unittest.TestCase):
         self.assertEqual(result['decision'],'DELETE')
         self.assertEqual(result['observation']['decision'],'DELETE')
         self.assertEqual(result['reason_codes'],[])
-        self.assertEqual(raw,before);self.assertEqual(result['results'],[before])
+        self.assertEqual(raw,before);self.assertEqual(result['results'],[staged_reply(before,'initial')])
         self.assertFalse(any(r.get('decision') in {'REMOVE_TEXT','REVIEW'} for r in result['policy_adjustments']))
 
     def test_explicit_poster_delete_does_not_require_a_second_geometric_area_threshold(self):
@@ -35,7 +38,7 @@ class SellerDeletePreservationTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 result=self.resolve(row)
                 self.assertEqual(result['decision'],'REVIEW' if changes.get('abstain') else 'DELETE')
-                self.assertEqual(result['results'][0],row)
+                self.assertEqual(result['results'][0],staged_reply(row,'initial'))
 
     def test_review_unknown_text_and_official_content_are_not_promoted(self):
         raw=self.observation();raw['decision']='REVIEW'

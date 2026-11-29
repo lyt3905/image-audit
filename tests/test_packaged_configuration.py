@@ -8,18 +8,18 @@ from mye_c_automation.resources import resource_path
 
 class PackagedConfigurationTests(unittest.TestCase):
     def test_all_authorization_examples_validate_and_writes_default_disabled(self):
-        schema=json.loads(resource_path('config/schemas/automation.v1.schema.json').read_text())
+        schema=json.loads(resource_path('config/schemas/automation.v1.schema.json').read_text(encoding='utf-8'))
         validator=Draft202012Validator(schema)
         for path in resource_path('config').glob('automation.*.example.json'):
-            config=json.loads(path.read_text())
+            config=json.loads(path.read_text(encoding='utf-8'))
             self.assertEqual(list(validator.iter_errors(config)),[],path.name)
             self.assertFalse(config['enabled'])
 
     def test_gateway_profiles_and_image_options_have_packaged_schemas(self):
         from mye_c_automation.resources import validate_resource_json
         for path in resource_path('config').glob('model.gateway*.example.json'):
-            validate_resource_json(json.loads(path.read_text()),'model-gateway.v1.schema.json')
-        validate_resource_json(json.loads(resource_path('config/image-options.v2.example.json').read_text()),'image-options.v2.schema.json')
+            validate_resource_json(json.loads(path.read_text(encoding='utf-8')),'model-gateway.v1.schema.json')
+        validate_resource_json(json.loads(resource_path('config/image-options.v2.example.json').read_text(encoding='utf-8')),'image-options.v2.schema.json')
 
     def test_file_loaders_and_job_freeze_apply_resource_schemas(self):
         from unittest.mock import patch

@@ -184,8 +184,6 @@ def compile_auto_plan(directory, job, candidates, policy):
     used=set();mappings={};uploads=[];deletions=[]
     try:
         for row in safe:
-            from mye_c_automation.remedy_binding import verify as verify_binding
-            verify_binding(root,row,product)
             action=row['action']; target=row['target']
             if row.get('v2_contract') and target.get('pool')=='description' and action in {'DELETE','REMOVE_TEXT','AI_REGENERATE','REPLACE_TWIN'}:
                 from mye_c_automation.description_images import body_image_nodes
@@ -328,6 +326,15 @@ def compile_auto_plan(directory, job, candidates, policy):
         validation=pre_apply_validate(product,plan)
         if not validation['ok'] and (plan['desired'] or plan['post_actions'] or not deferred):
             raise ValueError('INVALID_FINAL_STATE: '+repr(validation['errors']))
+        # Validate all action evidence before sealing a plan that can pass the structural checks.
+        from mye_c_automation.remedy_binding import verify as verify_binding
+        if any(row.get('v2_contract') and row['action']=='REMOVE_TEXT' for row in safe):
+            from mye_c_automation.watermark_matching import VerificationMatchMemo
+            watermark_memo=VerificationMatchMemo()
+        else:
+            watermark_memo=None
+        for row in safe:
+            verify_binding(root,row,product,watermark_memo=watermark_memo)
         from mye_c_automation.final_state import simulate_final_snapshot
         if not uploads and canonical_state_hash(simulate_final_snapshot(product,plan))==canonical_state_hash(product):
             plan['desired']={};plan['post_actions']={}

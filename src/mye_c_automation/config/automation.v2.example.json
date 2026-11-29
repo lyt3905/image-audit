@@ -12,7 +12,7 @@
   "max_ai_requests_per_job": 100,
   "allow_actions": {
     "REPLACE_TWIN": true,
-    "DELETE": true,
+    "DELETE": false,
     "REMOVE_TEXT": true,
     "AI_REGENERATE": true,
     "SKU_ASSIGN": true,
@@ -28,5 +28,6 @@
   "require_content_validation": true,
   "halt_batch_after_unknown_write": true,
   "stop_on_global_integrity_error": true,
-  "trim_seven_main_before_audit": true
+  "allow_main_excess_in_scheduled_audit": true,
+  "trim_seven_main_before_audit": false
 }

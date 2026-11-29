@@ -1,15 +1,50 @@
 import json
 from pathlib import Path
 import tempfile
+import tkinter as tk
 import unittest
 from unittest.mock import Mock, patch
 
-from mye_c_automation.desktop import format_log_line, process_command
+from mye_c_automation.desktop import AuditWindow, format_log_line, process_command, shop_profiles
 from mye_c_automation.one_command import process_batch
 from mye_c_automation.resources import resource_path
 
 
 class DesktopCommandTests(unittest.TestCase):
+    def test_pending_watermark_button_opens_review_without_a_product_id(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            window = AuditWindow(root, directory, directory)
+            self.assertEqual(window.pending_watermarks_button.cget('text'), '审核待确认水印')
+            with patch('mye_c_automation.desktop.subprocess.Popen') as start:
+                window.pending_watermarks_button.invoke()
+            self.assertEqual(start.call_args.args[0][-2:], ['watermark-library', 'review'])
+            self.assertEqual(start.call_args.kwargs['env']['MYEC_CONFIG_DIR'], str(directory))
+
+    def test_selected_shop_changes_both_configuration_and_data_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / 'config'
+            data = Path(tmp) / 'data'
+            shop62 = base / 'shops' / '4'
+            shop62.mkdir(parents=True)
+            for path in (base, shop62):
+                (path / 'site.local.json').write_text('{"base":"https://store.example/"}', encoding='utf8')
+            with patch('mye_c_automation.desktop.config_root', side_effect=lambda value=None, **kw: value or base), \
+                 patch('mye_c_automation.desktop.data_root', side_effect=lambda value=None, **kw: value or data):
+                profiles, initial = shop_profiles(shop62, None)
+            self.assertEqual(initial, '62 店')
+            self.assertEqual(profiles['shana1'], (7, base, data))
+            shop, config, destination = profiles[initial]
+            command = process_command('5474,5511', config, shop=shop, data_directory=destination, audit_only=True)
+            self.assertEqual(command[command.index('--data-root')+1], str(data / 'shops' / '4'))
+            self.assertEqual(command[-3:], ['--shop', '4', '--select-shop'])
+
     def test_id_and_url_use_same_existing_read_only_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp)
@@ -85,6 +120,25 @@ class DesktopCommandTests(unittest.TestCase):
 
 
 class ProductBatchTests(unittest.TestCase):
+    def test_background_reviews_release_a_slot_while_another_product_is_busy(self):
+        from threading import Event
+        for status, skipped in [('DISCOVERY_QUEUED',[1]), ('FINAL_REVIEW_QUEUED',[])]:
+            with self.subTest(status=status):
+                third_started=Event()
+                def run(url,**options):
+                    if url==self.urls[0]:
+                        return {'status':status}
+                    if url==self.urls[1]:
+                        self.assertTrue(third_started.wait(2))
+                    else:
+                        third_started.set()
+                    return {'status':'AUTO_VERIFIED'}
+                with patch('mye_c_automation.one_command._reader',return_value=Mock(current_shop=lambda:7)), \
+                     patch('mye_c_automation.one_command._run_batch_product',side_effect=run):
+                    batch=process_batch(self.urls,config_dir=self.config)
+                self.assertFalse(batch['halted'])
+                self.assertEqual(batch['skipped_ids'],skipped)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -122,6 +176,24 @@ class ProductBatchTests(unittest.TestCase):
             batch = process_batch(self.urls, config_dir=self.config)
         self.assertFalse(batch['halted'])
         self.assertEqual(process.call_count, 3)
+
+    def test_batch_finishes_later_products_and_lists_watermark_queue(self):
+        def run(url, **options):
+            if url == self.urls[0]:
+                return {'status': 'DEFERRED', 'watermark_review': {'pending_style_ids': ['found-1']}}
+            if url == self.urls[1]:
+                return {'status': 'PARTIALLY_AUTO_FIXED', 'watermark_review': {'pending_style_ids': ['found-1','found-2']}}
+            return {'status': 'AUTO_VERIFIED'}
+        with patch('mye_c_automation.one_command._reader', return_value=Mock(current_shop=lambda: 7)), \
+             patch('mye_c_automation.one_command._run_batch_product', side_effect=run):
+            batch=process_batch(self.urls,config_dir=self.config)
+        self.assertFalse(batch['halted'])
+        self.assertEqual(batch['not_started'],[])
+        self.assertEqual([row['pid'] for row in batch['items']],[1,2,3])
+        summary=format_log_line(json.dumps(batch))
+        self.assertIn('2 条待确认水印记录',summary)
+        self.assertIn('商品 1、2',summary)
+        self.assertIn('审核待确认水印',summary)
 
     def test_fifteen_products_run_as_three_waves_of_five(self):
         from threading import Barrier

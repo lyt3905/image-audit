@@ -9,7 +9,7 @@ def initial(action='KEEP',box=False):
 
 class StagedVisionTests(unittest.TestCase):
     def scenario(self,root,*,quality_bad=False,planning_bad=False,all_keep=False,ocr=False,translucent=False,
-                 invalid_geometry=False):
+                 invalid_geometry=False, uncertain_mark=False, keep_all=False, overlapping_keep=False, mode='auto_apply'):
         from test_v2_workflow import V2WorkflowTests
         from test_template_glyph_repair import fixture
         from mye_c_automation.ai_judge.client import JudgeClient
@@ -29,6 +29,14 @@ class StagedVisionTests(unittest.TestCase):
                     elif task=='vision_planning':
                         marks=[dict(watermark_id='w'+str(i),group_id='g',action='REMOVE_TEXT',kind='STORE_WATERMARK',owner='THIRD_PARTY_STORE',content_type='TEXT',bbox=m['bbox']) for i,m in enumerate(old['watermarks'])]
                         value=dict(watermarks=marks,preserve_regions=[],reason='Added store text')
+                        if uncertain_mark:
+                            marks[-1].update(action='REVIEW',owner='UNKNOWN')
+                        if keep_all:
+                            for mark in marks:
+                                mark.update(action='KEEP',owner='MANUFACTURER',kind='MANUFACTURER_LOGO')
+                        if overlapping_keep:
+                            marks.append(dict(marks[0],watermark_id='keep',action='KEEP',owner='MANUFACTURER',
+                                              kind='MANUFACTURER_LOGO'))
                         if special_plan:
                             value = special_plan
                         if planning_bad:value['watermarks'][0]['owner']='PRODUCT'
@@ -49,7 +57,7 @@ class StagedVisionTests(unittest.TestCase):
         box=old['watermarks'][0]['glyph_template_bbox'];w,h=Image.open(source).size
         region=dict(id='T1',polygon=[[box[0]*w,box[1]*h],[box[2]*w,box[1]*h],[box[2]*w,box[3]*h],[box[0]*w,box[3]*h]],observations=[dict(text='GCC',score=.3)])
         with patch.object(JudgeClient,'__init__',init),patch('mye_c_automation.image_repairs_v2.lama_torchscript',return_value=backend),patch('mye_c_automation.watermark_processing.ocr_fallback.extract_regions',return_value=dict(regions=[region],passes=[])):
-            result=V2WorkflowTests().scenario(root,['KEEP' if all_keep else 'REMOVE_TEXT','KEEP'],asset_images={0:source},image_options={'lama_model_path':str(model),'watermark_processing':{'ocr_fallback':ocr}})
+            result=V2WorkflowTests().scenario(root,['KEEP' if all_keep else 'REMOVE_TEXT','KEEP'],mode=mode,asset_images={0:source},image_options={'lama_model_path':str(model),'watermark_processing':{'ocr_fallback':ocr}})
         return result,events
 
     def test_translucent_candidate_passes_the_same_publication_gate(self):
@@ -122,6 +130,124 @@ class StagedVisionTests(unittest.TestCase):
             self.assertNotIn('watermarks',o);self.assertNotIn('confidence',o)
             self.assertTrue(list((result['root']/'v2_candidates').glob('*/planning/binding.json')))
 
+    def test_preflight_is_saved_before_execution_and_defers_uncertain_marks(self):
+        with tempfile.TemporaryDirectory() as d:
+            result,calls=self.scenario(Path(d),uncertain_mark=True,mode='audit')
+            root=result['root']
+            preflight=json.loads((root/'watermark_preflight.json').read_text())
+            entry=next(item for item in preflight['items'].values() if item['decision']=='REVIEW')
+            self.assertEqual(entry['regions'],{'REMOVE_TEXT':1,'KEEP':0,'REVIEW':1})
+            self.assertEqual([mark['action'] for mark in entry['regional_decisions']],['REMOVE_TEXT','REVIEW'])
+            manifest=json.loads((root/'full_audit_evidence_manifest.json').read_text())
+            self.assertIn('watermark_preflight.json',{item['path'] for item in manifest['files']})
+            self.assertNotIn('vision_quality',calls)
+            self.assertEqual(result['writer'].uploads,0)
+
+    def test_planning_can_keep_all_marks_after_the_initial_removal_proposal(self):
+        with tempfile.TemporaryDirectory() as d:
+            result,calls=self.scenario(Path(d),keep_all=True)
+            preflight=json.loads((result['root']/'watermark_preflight.json').read_text())
+            entry=next(item for item in preflight['items'].values() if item['plan'])
+            self.assertEqual(entry['decision'],'KEEP')
+            self.assertEqual(entry['regions']['KEEP'],2)
+            self.assertNotIn('vision_quality',calls)
+            self.assertEqual(result['writer'].uploads,0)
+
+    def test_automatic_keep_region_does_not_block_visual_quality(self):
+        from mye_c_automation.candidate_quality import sha256
+
+        def repair(source,observation,directory,**options):
+            target=Path(directory)/'candidate.png'
+            mask_path=Path(directory)/'mask.png'
+            with Image.open(source) as image:
+                candidate=image.convert('RGB')
+            position=(candidate.width//10,candidate.height//10)
+            candidate.putpixel(position,tuple(255-value for value in candidate.getpixel(position)))
+            candidate.save(target)
+            mask=Image.new('L',candidate.size)
+            mask.putpixel(position,255)
+            mask.save(mask_path)
+            return dict(output_path=str(target),output_sha256=sha256(target),
+                        mask_path=str(mask_path),mask_sha256=sha256(mask_path),
+                        algorithm='TEST_LOCAL',execution_observation=observation)
+
+        with tempfile.TemporaryDirectory() as d, patch(
+            'mye_c_automation.image_repairs_v2.remove_text',side_effect=repair
+        ), patch('mye_c_automation.visual_versions.find_versions',return_value={'matches':{}}):
+            result,calls=self.scenario(Path(d),overlapping_keep=True)
+            candidates=json.loads((result['root']/'v2_quality.json').read_text())['items']
+            self.assertNotIn('WATERMARK_PLAN_PROTECTION_CHANGED',{item.get('reason') for item in candidates})
+            self.assertIn('vision_quality',calls,[(q.get('route'),q.get('reason')) for q in candidates])
+
+    def test_watermark_execution_retains_only_library_keep_for_new_jobs(self):
+        from mye_c_automation.v2_remediation import _watermark_execution_observation
+        shape=dict(bbox=[.1,.1,.4,.24])
+        removal=dict(shape,kind='STORE_WATERMARK',action='REMOVE_TEXT',watermark_id='remove')
+        retain=dict(shape,kind='PACKAGING_PRINT',action='KEEP',watermark_id='model-box')
+        confirmed=dict(shape,kind='UNKNOWN_TEXT',action='KEEP',watermark_id='LIBRARY_approved')
+        observation=dict(watermarks=[removal,retain,confirmed],
+                         preserve_regions=[dict(shape,kind='PRODUCT_FOREGROUND')],
+                         translucent_text={'watermark_id':'remove','text':'store'})
+        result=_watermark_execution_observation(observation,{'watermark_geometry':'library_keep_only'})
+        self.assertEqual(result['watermarks'],[removal,confirmed])
+        self.assertEqual(result['preserve_regions'],[])
+        self.assertNotIn('translucent_text',result)
+        self.assertEqual(observation['watermarks'],[removal,retain,confirmed])
+        self.assertIs(_watermark_execution_observation(observation,{}),observation)
+
+    def test_preflight_continues_after_a_failed_image_and_preserves_mixed_decisions(self):
+        from mye_c_automation.ai_judge.staged_vision import VERSION, prepare_watermark_decisions
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            files={};judgements={}
+            for value in ('one','two','three'):
+                source=root/value;source.write_bytes(value.encode())
+                digest=hashlib.sha256(source.read_bytes()).hexdigest()
+                files[digest]={'file':str(source)}
+                judgements[digest]={'decision':'REMOVE_TEXT','observation':dict(
+                    initial('REMOVE_TEXT'),schema_version=VERSION,image_sha256=digest,
+                    item_id=value,image_type='MAIN',evidence_ids=['SOURCE'])}
+            marks=[
+                dict(watermark_id='store',group_id='store',action='REMOVE_TEXT',kind='STORE_WATERMARK',
+                     owner='THIRD_PARTY_STORE',content_type='TEXT',bbox=[.1,.1,.3,.2]),
+                dict(watermark_id='factory',group_id='factory',action='KEEP',kind='PACKAGING_PRINT',
+                     owner='PACKAGING',content_type='TEXT',bbox=[.4,.4,.6,.6]),
+            ]
+            from unittest.mock import Mock
+            judge=Mock()
+            judge.request_vision_phase.side_effect=[
+                ValueError('fake failure'),
+                {'result':dict(watermarks=marks,preserve_regions=[],reason='Separate store and factory marks')},
+                {'result':dict(watermarks=[dict(marks[0],owner='UNKNOWN')],preserve_regions=[],
+                               reason='Ownership could not be determined')},
+            ]
+            with patch('mye_c_automation.watermark_library.load_library',return_value=[]):
+                entries,_=prepare_watermark_decisions(root,{'contents':files},judgements,judge,{})
+            failed,approved,unproven=entries.values()
+            self.assertEqual(failed['decision'],'REVIEW')
+            self.assertEqual(approved['decision'],'REMOVE_TEXT')
+            self.assertEqual(approved['regions'],{'REMOVE_TEXT':1,'KEEP':1,'REVIEW':0})
+            saved=json.loads((root/approved['plan']).read_text())
+            self.assertEqual([mark['action'] for mark in saved['watermarks']],['REMOVE_TEXT','KEEP'])
+            self.assertEqual(unproven['decision'],'REVIEW')
+            self.assertEqual(unproven['regional_decisions'][0]['action'],'REVIEW')
+
+    def test_frozen_targets_allow_local_glyph_edges_but_block_unrelated_edits(self):
+        from mye_c_automation.v2_remediation import _check_watermark_scope
+        with tempfile.TemporaryDirectory() as d:
+            source,target=[Path(d)/name for name in ('source.png','candidate.png')]
+            image=Image.new('RGB',(100,100),'white')
+            image.save(source)
+            observation={'watermarks':[dict(action='REMOVE_TEXT',content_type='TEXT',
+                                             bbox=[.1,.1,.3,.2])]}
+            image.putpixel((31,16),(30,30,30))
+            image.save(target)
+            _check_watermark_scope(source,target,observation)
+            image.putpixel((80,80),(0,0,0))
+            image.save(target)
+            with self.assertRaisesRegex(ValueError,'WATERMARK_PLAN_OUTSIDE_TARGETS'):
+                _check_watermark_scope(source,target,observation)
+
     def test_native_planning_business_conflict_does_not_repair(self):
         with tempfile.TemporaryDirectory() as d:
             result,calls=self.scenario(Path(d),planning_bad=True,invalid_geometry=True)
@@ -150,7 +276,7 @@ class StagedVisionTests(unittest.TestCase):
             result,_=self.scenario(Path(d))
             proofs=json.loads((result['root']/'v2_action_proofs.json').read_text())['candidates'];row=next(p for p in proofs if p['action']=='REMOVE_TEXT')
             file=next((result['root']/'v2_candidates').glob('*/planning/response.json'));file.write_text('{}')
-            with self.assertRaisesRegex(ValueError,'STAGED_PLAN'):verify(result['root'],row,result['original'])
+            with self.assertRaisesRegex(ValueError,'FULL_AUDIT_EVIDENCE_CHANGED'):verify(result['root'],row,result['original'])
 
     def test_configured_client_rejects_old_protocol(self):
         from mye_c_automation.ai_judge.client import JudgeClient

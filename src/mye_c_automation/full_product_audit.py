@@ -9,6 +9,7 @@ from copy import deepcopy
 import hashlib
 import html
 import json
+import os
 from pathlib import Path
 import re
 
@@ -30,13 +31,12 @@ def machine_checks(product,inventory,flags):
         if not (a in main and b in main and main[a] and main[a]==main[b]):unresolved_pairs.append(pair)
     checks=[{'rule':'near_duplicate_review','verdict':'UNKNOWN' if unresolved_pairs else 'PASS'}]
     pools=product.get('images') or {}
-    known={'main_count_gt_6':len(pools.get('main',[]))>6,
-           'no_detail_images':not bool(pools.get('detail')),
+    known={'no_detail_images':not bool(pools.get('detail')),
            'short_side_lt_800':any(min(c['width'],c['height'])<800 for c in inventory['contents'].values()),
            'brand_rule':flags.get('product_checks',{}).get('title_identity_brand',{}).get('brand_ok') is False}
     for anomaly in flags.get('anomalies',[]):
         kind=anomaly.get('type') if isinstance(anomaly,dict) else str(anomaly)
-        if kind in TITLE_EXCLUSIONS:continue
+        if kind in TITLE_EXCLUSIONS or kind=='main_count_gt_6':continue
         # A confirmed structural violation is already FAIL in the matrix. It is
         # not an unresolved semantic question, nor grounds to call it compliant.
         if known.get(kind) is True:continue
@@ -288,7 +288,6 @@ def assemble_report(product,inventory,judgements,global_checks,queue=None):
     pools=product.get('images') or {}
     for pool in ('main','detail')+(('sku',) if product.get('skus') else ()):
         global_checks.append({'rule':'required_pool_'+pool,'verdict':'PASS' if pools.get(pool) else 'FAIL'})
-    global_checks.append({'rule':'main_count_1_to_6','verdict':'PASS' if 1<=len(pools.get('main',[]))<=6 else 'FAIL'})
     main=[r['sha256'] for r in rows if r.get('pool')=='main' and r['sha256']]
     global_checks.append({'rule':'main_exact_duplicates','verdict':'PASS' if len(main)==len(set(main)) else 'FAIL'})
     urls={_url(v) for v in pools.get('sku',[])}
@@ -458,18 +457,25 @@ def run_unified_audit(manager,job,reader,*,judge=None,auditor=None):
     from mye_c_automation.ai_judge import JudgeClient
     from mye_c_automation.ai_judge.client import safe_payload
     from mye_c_automation.ai_judge.image_action_decision import decide
-    from mye_c_automation.ai_judge.staged_vision import VERSION, phase_prompt
+    from mye_c_automation.ai_judge.staged_vision import VERSION, WHOLE_IMAGE_COVERAGE, phase_prompt, prepare_watermark_decisions
     from mye_c_automation.model_config import review_models
     from mye_c_automation.product_state import canonical_state_hash
     if str(reader.current_shop())!=str(job['shop_id']):raise ValueError('SHOP_CONTEXT_UNVERIFIED')
     account=reader.account_fingerprint();job=manager.bind_full_audit(job['job_id'])
     job=manager.bind_account(job['job_id'],account);directory=manager.directory(job['job_id']).resolve()
+    from .watermark_discovery import needs_discovery, enqueue
+    saved_report=directory/'full_audit_report.json'
+    if needs_discovery(job) and saved_report.is_file():
+        return json.loads(saved_report.read_bytes())
     atomic_json(directory/'audit_account.json',{'account_fingerprint':account,'status':'VERIFIED'})
     if read_state(directory)=='CREATED':manager.transition(job['job_id'],'PREFLIGHT')
-    (auditor or download_only)(job['pid'],job['shop_id'],output_dir=directory,site=reader)
+    resume_originals=needs_discovery(job) and read_state(directory)=='AUDITED'
+    if not resume_originals:
+        (auditor or download_only)(job['pid'],job['shop_id'],output_dir=directory,site=reader)
     read=lambda n:json.loads((directory/n).read_text(encoding='utf-8'))
     product=read('audit_product.json');raw=read('audit_raw.json');job=manager.bind_input(job['job_id'],product)
-    manager.transition(job['job_id'],'AUDITED')
+    if not resume_originals:
+        manager.transition(job['job_id'],'AUDITED')
     inventory=build_inventory(product,raw['images'],include_description=True);atomic_json(directory/'full_inventory.json',inventory)
     # No OCR/CV-derived fields are used, even if an injected legacy fixture contains them.
     queue=[]
@@ -477,8 +483,59 @@ def run_unified_audit(manager,job,reader,*,judge=None,auditor=None):
         first=next(r for r in inventory['occurrences'] if r['sha256']==digest)
         queue.append(dict(id='IMG_'+digest,task_type='image_action_decision',image_type='DETAIL' if first.get('pool')=='description' else first.get('pool','sku').upper(),
                           local=content['file'],sha256=digest,dimensions=[content['width'],content['height']],evidence_ids=['SOURCE_'+digest]))
+    confirmed_only=job.get('watermark_policy')=='confirmed_styles_v1'
+    whole_image_overlay_scan=job.get('watermark_coverage')==WHOLE_IMAGE_COVERAGE
+    if confirmed_only:
+        for item in queue:
+            item['confirmed_style_review']=True
+            if whole_image_overlay_scan:
+                item['whole_image_overlay_scan']=True
+    if needs_discovery(job):
+        atomic_json(directory/'full_ai_queue.json',{'schema':'ai-queue/v2','pid':job['pid'],'items':queue})
+        ticket=enqueue(directory,job,inventory)
+        report=dict(status='DISCOVERY_QUEUED',audit_status='DISCOVERY_QUEUED',audit_complete=False,
+                    compliance_status='UNDETERMINED',job_id=job['job_id'],pid=job['pid'],discovery=ticket,
+                    unique_image_contents=len(queue),unresolved_count=len(inventory['occurrences']),
+                    read_only=True,site_save_calls=0,upload_calls=0)
+        atomic_json(directory/'full_audit_report.json',report)
+        (directory/'report.md').write_text(
+            f"# 商品 {job['pid']} · 后台水印发现\n\n已登记 {len(queue)} 张去重原图，本轮跳过自动整改和保存。"
+            f"\n\n后台结果：{ticket['result']}\n",encoding='utf-8')
+        manager.transition(job['job_id'],'NEEDS_REVIEW')
+        return report
+    carried={}
+    if job.get('watermark_sources'):
+        from .watermark_rechecks import previous_readings
+        excluded=inventory['contents'].keys()-set(job['watermark_sources'])
+        carried=previous_readings(directory,job,excluded)
+        queue=[item for item in queue if item['sha256'] not in excluded]
     atomic_json(directory/'full_ai_queue.json',{'schema':'ai-queue/v2','pid':job['pid'],'items':queue})
     context=safe_payload({},dict(product,pid=job['pid'],shop=job['shop_id']))['context']
+    local_matches=None
+    if job.get('watermark_routing')=='source_store_v1':
+        from cv2 import error as MatchError
+        from .global_styles import matches
+        from .watermark_matching import MatchCache,ReferenceTemplates
+        from .one_command import _progress
+        store=job['watermark_store']
+        rules=job['global_style_rules']
+        templates=ReferenceTemplates()
+        try:
+            cache=MatchCache(directory.parent/'shared_watermark_match_cache',rules,store)
+        except OSError:
+            cache=None
+        local_matches={}
+        match_inputs=[(sha,row['file']) for sha,row in inventory['contents'].items()
+                      if not carried.get(sha,{}).get('excluded_from_recheck')]
+        for index,(sha,path) in enumerate(match_inputs,1):
+            try:
+                hits=matches(path,rules,source_store=store,templates=templates,cache=cache)
+                message=f'命中 {len(hits)} 处'
+            except (OSError,ValueError,MatchError) as exc:
+                hits=exc
+                message='匹配失败，保留原图'
+            local_matches[sha]=hits
+            _progress(directory,f"商品 {job['pid']} · 店铺 {store} · 匹配 {index}/{len(match_inputs)} · {message}")
     budget=BudgetManager(job['budget'],directory/'budget.sqlite')
     try:
         if 'model_budget' in job:budget.configure_model_budget(job['model_budget'],job['job_id'])
@@ -494,23 +551,74 @@ def run_unified_audit(manager,job,reader,*,judge=None,auditor=None):
                 decisions=list(pool.map(lambda item:decide(judge,item,context),queue))
             results={item['sha256']:decision for item,decision in zip(queue,decisions)}
         else:results={item['sha256']:decide(judge,item,context) for item in queue}
-        atomic_json(directory/'full_ai_judgements.json',results);atomic_json(directory/'full_ai_metrics.json',judge.metrics)
+        results.update(carried)
+        atomic_json(directory/'full_ai_judgements.json',results)
+        discover=job.get('model_budget',{}).get('usage_source')!='FAKE_TRANSPORT'
+        from .global_styles import source_store_name
+        store=job.get('watermark_store',source_store_name(product))
+        watermark_decisions,watermark_files=prepare_watermark_decisions(
+            directory,inventory,results,judge,context,discover_unresolved=discover,global_rules=job.get('global_style_rules'),
+            confirmed_only=confirmed_only,whole_image_overlay_scan=whole_image_overlay_scan,source_store=store,
+            local_matches=local_matches)
+        watermark_review=None
+        invocation_path=directory/'process_invocation.json'
+        final_review_queued=invocation_path.is_file() and bool(read('process_invocation.json').get('local_parent'))
+        if discover and not final_review_queued:
+            from mye_c_automation.watermark_review_queue import collect_job
+            try:
+                watermark_review=collect_job(inventory,watermark_decisions,job['pid'],source_store=store)
+                from .site_client import ReadOnlySiteClient
+                if (watermark_review.get('new_styles') and os.environ.get('MYEC_WATERMARK_REVIEW_IN_SUMMARY') != '1'
+                        and ((directory/'process_invocation.json').is_file() or isinstance(reader,ReadOnlySiteClient))):
+                    from .watermark_events import discovered
+                    from .watermark_library import library_root
+                    discovered(library_root(),watermark_review['new_styles'],job['pid'])
+            except (OSError,ValueError,KeyError,TypeError) as exc:
+                watermark_review=dict(error=str(exc))
+        atomic_json(directory/'full_ai_metrics.json',judge.metrics)
         from mye_c_automation.visual_versions import find_versions
-        visual_versions=find_versions(inventory,results)
+        eligible_results=results
+        if 'global_style_rules' in job:
+            eligible_results={key:dict(value,decision='REVIEW') if value['decision']=='KEEP' and watermark_decisions[key]['decision']!='KEEP' else value for key,value in results.items()}
+            if whole_image_overlay_scan:
+                for digest,entry in watermark_decisions.items():
+                    if entry['decision']=='REMOVE_TEXT' and not entry.get('overlay_review_reason'):
+                        observation=results[digest]['observation']
+                        eligible_results[digest]=dict(results[digest],decision='REMOVE_TEXT',
+                            observation=dict(observation,watermarks=entry['regional_decisions']))
+        else:
+            from .ai_judge.staged_vision import effective
+            eligible_results={key:dict(value,observation=effective(directory,key,value))
+                              if watermark_decisions[key].get('plan') else value for key,value in results.items()}
+        visual_versions=find_versions(inventory,eligible_results)
         atomic_json(directory/'full_visual_versions.json',visual_versions)
         fresh=reader.product(job['pid']);stable=canonical_state_hash(fresh)==job['input_state_sha256'] and reader.account_fingerprint()==account and str(reader.current_shop())==str(job['shop_id'])
         if not stable:raise ValueError('SOURCE_STATE_CHANGED')
-        rows=[dict(r,decision=results.get(r['sha256'],{}).get('decision','REVIEW'),verdict='UNKNOWN' if results.get(r['sha256'],{}).get('decision','REVIEW')=='REVIEW' else 'PASS' if results[r['sha256']]['decision']=='KEEP' else 'FAIL') for r in inventory['occurrences']]
-        unresolved=sum(r['decision']=='REVIEW' for r in rows)
+        rows=[]
+        for occurrence in inventory['occurrences']:
+            item=watermark_decisions.get(occurrence['sha256'],{})
+            decision=item.get('decision','REVIEW')
+            overlay_review=item.get('overlay_review_reason')
+            verdict='UNKNOWN' if decision=='REVIEW' or overlay_review else 'PASS' if decision=='KEEP' else 'FAIL'
+            row=dict(occurrence,decision=decision,verdict=verdict,watermark_reason=item.get('reason'))
+            if whole_image_overlay_scan:
+                row.update(overlay_status=(item.get('overlay_scan') or {}).get('status','UNCERTAIN'),
+                           overlay_review_reason=overlay_review)
+            rows.append(row)
+        unresolved=sum(r['verdict']=='UNKNOWN' for r in rows)
         report=dict(schema='full-product-audit/v2-unified',job_id=job['job_id'],pid=job['pid'],shop=job['shop_id'],models=list(models),
             audit_status='INCOMPLETE' if unresolved else 'COMPLETE',audit_complete=not unresolved,compliance_status='UNKNOWN' if unresolved else 'COMPLIANT' if all(r['decision']=='KEEP' for r in rows) else 'NON_COMPLIANT',
             image_and_reference_count=len(rows),unique_image_contents=len(inventory['contents']),unresolved_count=unresolved,occurrences=rows,global_checks=[],
             source_state_sha256=job['input_state_sha256'],source_unchanged=True,read_only=True,site_save_calls=0,upload_calls=0)
         report['visual_version_replacements']=visual_versions['matches']
+        report['watermark_preflight']='watermark_preflight.json'
+        if watermark_review is not None:
+            report['watermark_review']=watermark_review
         atomic_json(directory/'full_audit_report.json',report)
         atomic_json(directory/'coverage_matrix.json',{'expected_positions':len(rows),'reported_positions':len(rows),'positions':rows})
-        phase_hashes = {phase: hashlib.sha256(phase_prompt(phase).encode()).hexdigest()
-                        for phase in ('initial', 'planning', 'quality')}
+        phase_hashes = {phase: hashlib.sha256(phase_prompt(phase,confirmed_only=confirmed_only,
+                            whole_image_overlay_scan=whole_image_overlay_scan).encode()).hexdigest()
+                        for phase in ('initial', 'planning', 'blind_read', 'quality')}
         atomic_json(directory/'full_audit_protocol.json', {
             'schema_version': VERSION, 'prompt_sha256': phase_hashes['initial'],
             'phase_prompts': phase_hashes, 'threshold': None, 'confidence_policy': 'NOT_REQUESTED',
@@ -521,6 +629,7 @@ def run_unified_audit(manager,job,reader,*,judge=None,auditor=None):
             'source_state_sha256': job['input_state_sha256'],
         })
         names=['audit_product.json','audit_raw.json','audit_flags.json','audit_account.json','full_inventory.json','full_ai_queue.json','full_ai_judgements.json','full_ai_metrics.json','full_visual_versions.json','full_audit_report.json','coverage_matrix.json','full_audit_protocol.json']
+        names.extend(watermark_files)
         if (directory/'download_results.json').is_file():names.append('download_results.json')
         names+=sorted({str(Path(c['file']).relative_to(directory)) for c in inventory['contents'].values()})
         atomic_json(directory/'full_audit_evidence_manifest.json',{'source_sha256':job['input_state_sha256'],'files':[dict(path=n,sha256=hashlib.sha256((directory/n).read_bytes()).hexdigest()) for n in names]})

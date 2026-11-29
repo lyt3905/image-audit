@@ -10,6 +10,7 @@ import json
 def policy():
     value=json.loads(resource_path('config/automation.v2.example.json').read_text())
     value.update(enabled=True,pid_allowlist=[1],trim_seven_main_before_audit=True)
+    value['allow_actions']['DELETE'] = True
     return AutomationPolicy(value)
 
 

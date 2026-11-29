@@ -85,10 +85,16 @@ class TitleWorkflowTests(unittest.TestCase):
             root=Path(tmp);h,f=self.fixture(root,warnings=['角色不确定']);code,result,text=h.invoke(root,f)
             self.assertEqual(result['status'],'AUTO_VERIFIED',text);self.assertEqual(f['writer'].state['titleEn'],TITLE);self.assertEqual(f['counters']['saves'],1)
             self.assertEqual(result['title']['warnings'],['角色不确定']);self.assertEqual(f['title_calls'],1)
-    def test_audit_only_generates_title_without_any_save(self):
+    def test_audit_only_returns_without_title_or_site_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);h,f=self.fixture(root);code,result,text=h.invoke(root,f,'--audit-only')
-            self.assertEqual(result['status'],'AUDITED',text);self.assertEqual(result['title']['titleEn'],TITLE);self.assertEqual(f['counters']['saves'],0);self.assertEqual(f['writer'].state,f['original'])
+            root=Path(tmp);h,f=self.fixture(root)
+            code,result,text=h.invoke(root,f,'--audit-only')
+            self.assertEqual(code,0,text)
+            self.assertEqual(result['status'],'FINAL_REVIEW_QUEUED',text)
+            self.assertNotIn('formal_processing',result)
+            self.assertEqual(f['title_calls'],0)
+            self.assertEqual((f['counters']['saves'],f['counters']['uploads']),(0,0))
+            self.assertEqual(f['writer'].state,f['original'])
     def test_lost_save_response_resume_does_not_repeat_title_or_save(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);h,f=self.fixture(root);save=f['writer'].save

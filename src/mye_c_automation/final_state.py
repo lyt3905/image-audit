@@ -85,12 +85,12 @@ def validate_final_snapshot(final_snapshot, policy=None, context=None):
  from mye_c_automation.plan_v2 import is_scheduled_image_plan
  scheduled=is_scheduled_image_plan(context.get('plan',{}))
  allow_empty_sku=scheduled and has_empty_sku_pool(before)
- automatic=(count_exception(before,context.get('plan',{})) or context.get('allow_existing_main_excess') is True)
+ allow_existing_empty_detail=(count_exception(before,context.get('plan',{})) or context.get('allow_existing_empty_detail') is True)
  check('IMAGES_REQUIRED','images',final_snapshot.get('images'),'mapping',isinstance(final_snapshot.get('images'),dict))
  if not isinstance(images,dict): images={}
  for pool in ('main','detail') + (('sku',) if final_snapshot.get('skus') else ()):
   urls=images.get(pool)
-  existing_empty_detail=((automatic or scheduled) and pool=='detail' and (before.get('images') or {}).get('detail')==[] and urls==[])
+  existing_empty_detail=((allow_existing_empty_detail or scheduled) and pool=='detail' and (before.get('images') or {}).get('detail')==[] and urls==[])
   existing_empty_sku=allow_empty_sku and pool=='sku' and urls==[]
   check('REQUIRED_POOL','images.'+pool,urls,'nonempty list or allowed pre-existing empty pool',isinstance(urls,list) and (bool(urls) or existing_empty_detail or existing_empty_sku))
  if images:
@@ -99,7 +99,6 @@ def validate_final_snapshot(final_snapshot, policy=None, context=None):
   from mye_c_automation.reviewed_images import scoped_detail_change,FIELD
   reviewed=scoped_detail_change(before,context.get('plan',{}))
   if FIELD in (context.get('plan',{}).get('post_actions') or {}):check('REVIEWED_DETAIL_SCOPE','images',None,'exact user-reviewed detail removal',reviewed)
-  prior_count=len((before.get('images') or {}).get('main',[]))
   if scheduled:
    from mye_c_automation.image_content_plan import content_changes
    deleted_urls=set(content_changes(context['plan'])[0])
@@ -107,11 +106,6 @@ def validate_final_snapshot(final_snapshot, policy=None, context=None):
     count=len(images.get(pool) or [])
     expected_count=sum(url not in deleted_urls for url in (before.get('images') or {}).get(pool) or [])
     check('SCHEDULE_IMAGE_COUNT_PRESERVED','images.'+pool,count,expected_count,count==expected_count)
-  unchanged_count=reviewed and prior_count>6 and images.get('main')==(before.get('images') or {}).get('main')
-  nonincreased_excess=(automatic or scheduled) and prior_count>6 and 0<len(images.get('main',[]))<=prior_count
-  if unchanged_count:warnings.append(dict(rule_id='EXISTING_MAIN_COUNT_UNCHANGED',actual=prior_count,scope='USER_REVIEWED_DETAIL_DELETION_ONLY',whole_product_verified=False))
-  if nonincreased_excess:warnings.append(dict(rule_id='EXISTING_MAIN_EXCESS_NOT_INCREASED',actual=len(images['main']),prior=prior_count))
-  check('MAIN_COUNT','images.main',len(images.get('main',[])),'1..6 or non-increased existing excess in bound automatic flow',1<=len(images.get('main',[]))<=6 or unchanged_count or nonincreased_excess)
   for pool,urls in images.items():
    if pool not in {'main','detail','sku'}:continue
    if pool=='main' or (before.get('images') or {}).get(pool):

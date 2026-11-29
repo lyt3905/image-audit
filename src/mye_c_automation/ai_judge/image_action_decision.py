@@ -54,7 +54,11 @@ def region(row):
 def validate(result,item):
     if result.get('schema_version')=='image-review.staged-v1':
         from .staged_vision import bind_initial,INITIAL
-        expected=bind_initial({k:result[k] for k in INITIAL},item)
+        fields={k:result[k] for k in INITIAL}
+        if 'overlay_scan' in result:
+            fields['overlay_scan']=result['overlay_scan']
+            item=dict(item,whole_image_overlay_scan=True)
+        expected=bind_initial(fields,item)
         if any(result.get(k)!=v for k,v in expected.items()):raise ValueError('STAGED_BINDING')
         return deepcopy(result)
     required={'schema_version','task_type','item_id','image_id','image_sha256','image_type','evidence_ids','confidence','abstain','decision','visual_class','retail_box_status','retail_box_confidence','retail_box_bbox','box_relation','toy_present','toy_confidence','watermarks','product_identity','sku_suitability','subject_complete','clear','angle','background_complexity','preserve_regions','reason'}

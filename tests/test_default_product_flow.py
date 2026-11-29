@@ -115,13 +115,16 @@ class DefaultProductFlowTests(unittest.TestCase):
             after=expected(p,plan);after['price']=999
             self.assertFalse(verify_snapshot(p,plan,after)['ok'])
 
-    def test_new_configuration_defaults_include_title_preflight_and_image_rights(self):
+    def test_new_configuration_defaults_preserve_images_and_include_title_and_image_rights(self):
         from mye_c_automation.configuration import initialize_config,load_image_options
         from mye_c_automation.job_manager import JobManager
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);initialize_config(root/'local')
             policy=json.loads((root/'local/automation.local.json').read_text(encoding='utf-8'))
-            self.assertTrue(policy['allow_actions']['TITLE_REWRITE']);self.assertTrue(policy['trim_seven_main_before_audit'])
+            self.assertTrue(policy['allow_actions']['TITLE_REWRITE'])
+            self.assertTrue(policy['allow_main_excess_in_scheduled_audit'])
+            self.assertFalse(policy['trim_seven_main_before_audit'])
+            self.assertFalse(policy['allow_actions']['DELETE'])
             self.assertFalse(policy['enabled'])
             self.assertEqual(load_image_options(root/'local/image-options.local.json')['rights'],'OWNED_OR_LICENSED')
             job=JobManager(root/'jobs').create(1,7,{},image_workflow='v2')
@@ -174,14 +177,17 @@ class DefaultProductFlowTests(unittest.TestCase):
             self.assertEqual(result['status'],'AUTO_VERIFIED')
             self.assertEqual(result['main_count_before'],8);self.assertEqual(result['main_count_after'],7)
 
-    def test_automatic_plan_cannot_increase_existing_excess(self):
+    def test_main_pool_must_have_at_least_one_image_without_a_six_image_cap(self):
         from mye_c_automation.final_state import pre_apply_validate
         p=fixture(7);images=copy.deepcopy(p['images']);images['main'].append('https://fake/new')
         plan=dict(schema='token-opt-plan/v3',desired=dict(images=images),post_actions={},automation=dict(actions=['DELETE']))
+        self.assertTrue(pre_apply_validate(p,plan)['ok'])
+        images['main']=[]
         checked=pre_apply_validate(p,plan)
-        self.assertFalse(checked['ok']);self.assertIn('MAIN_COUNT',[r['rule_id'] for r in checked['errors']])
+        self.assertFalse(checked['ok'])
+        self.assertTrue(any(r['field']=='images.main' for r in checked['errors']))
 
-    def test_public_default_title_and_eight_main_preflight_complete_together(self):
+    def test_opt_in_title_and_eight_main_preflight_complete_together(self):
         from test_title_workflow_v2 import TitleWorkflowTests
         from mye_c_automation.fake import image_bytes
         from mye_c_automation.resources import resource_path
@@ -189,7 +195,9 @@ class DefaultProductFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);h,f=TitleWorkflowTests().fixture(root)
             defaults=json.loads(resource_path('config/automation.v2.example.json').read_text(encoding='utf-8'))
-            defaults.update(enabled=True,pid_allowlist=[1]);(f['cfg']/'automation.local.json').write_text(json.dumps(defaults))
+            defaults.update(enabled=True,pid_allowlist=[1],trim_seven_main_before_audit=True)
+            defaults['allow_actions']['DELETE']=True
+            (f['cfg']/'automation.local.json').write_text(json.dumps(defaults))
             first=f['writer'].state['images']['main'][0]
             for sku in f['writer'].state['skus']:sku['skuImageUrl']=first
             for i in range(3,8):

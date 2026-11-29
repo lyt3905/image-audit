@@ -15,15 +15,16 @@ class StructuredMaskGateTests(unittest.TestCase):
                 def transform(row,item):
                     if row['decision']!='REMOVE_TEXT':return row
                     row.update(watermarks=copy.deepcopy(fixture['watermarks']),preserve_regions=fixture['preserve_regions'],background_complexity='COMPLEX')
-                    if mode=='missing':row.pop('image_id')
-                    elif mode=='enum':row['visual_class']='MADE_UP_CLASS'
-                    elif mode=='extra':row['watermarks'][0]['command']='never executable'
+                    if mode=='enum':row['visual_class']='MADE_UP_CLASS'
                     elif mode=='coordinates':row['watermarks'][0]['bbox']=[-.1,0,.2,.2]
                     elif mode in {'logo','product-print'}:row['watermarks'][0]['kind']='MANUFACTURER_LOGO' if mode=='logo' else 'PRODUCT_PRINT'
                     return row
+                def wire(phase,reply):
+                    if phase=='initial' and mode=='missing':reply.pop('visual_class')
+                    if phase=='planning' and mode=='extra':reply['watermarks'][0]['command']='never executable'
                 with patch('mye_c_automation.image_repairs_v2.lama_torchscript',side_effect=AssertionError('Rejected observation reached LaMa')) as load:
                     result=V2WorkflowTests().scenario(root,['REMOVE_TEXT','KEEP'],rights='RIGHTS_UNKNOWN' if mode=='rights' else 'OWNED_OR_LICENSED',
-                        asset_images={0:fixture['image_path']},observation_transform=transform,image_options=dict(lama_model_path=str(model)))
+                        asset_images={0:fixture['image_path']},observation_transform=transform,wire_transform=wire,image_options=dict(lama_model_path=str(model)))
                 self.assertEqual(load.call_count,0);self.assertEqual(result['writer'].uploads,0)
                 self.assertFalse(list(result['root'].glob('v2_candidates/**/mask.png')))
 

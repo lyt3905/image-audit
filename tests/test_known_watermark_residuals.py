@@ -68,12 +68,13 @@ class KnownResidualTests(unittest.TestCase):
         source=FIX/'5173-main3.webp';candidate=FIX/'5173-main3-false-pass.png'
         observation=json.loads((FIX/'5173-main3-observation.json').read_text())['original_observation']
         def response(model,item,context):
-            row=dict(task_type='image_quality_v2',item_id=item['id'],decision='MATCH',confidence=.99,abstain=False,
-                evidence_ids=item['evidence_ids'],checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')},residual_watermarks=[])
+            row=dict(decision='MATCH',abstain=False,reason='Mocked optimistic verdict',
+                checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')},residual_watermarks=[])
             return dict(choices=[dict(message=dict(content=json.dumps(row)))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);budget=BudgetManager(dict(ai_requests=2,full_resolution_images=20))
             try:
+                budget.configure_model_budget(dict(mode='RECORD_ONLY',usage_source='FAKE_TRANSPORT'),'test-known-residual')
                 client=JudgeClient(budget,root/'cache',transport=response,models=('deepseek-v4.1-flash',),retries=0)
                 inspector=VisualQualityInspector(root,dict(budget={}),judge=client)
                 checked=inspector.inspect_v2(source,candidate,dict(pid=5173),'REMOVE_TEXT',observation=observation)

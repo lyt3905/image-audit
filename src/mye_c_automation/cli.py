@@ -15,6 +15,28 @@ def main(argv=None):
     init.add_argument('--directory',type=Path)
     check=config_ops.add_parser('check',help='Report missing configuration and optional future audit command')
     check.add_argument('--directory',type=Path);check.add_argument('--shop',type=int);check.add_argument('--pid',type=int)
+    watermarks=sub.add_parser('watermark-library',help='Manage the shared, human-approved watermark samples')
+    watermark_ops=watermarks.add_subparsers(dest='operation',required=True)
+    watermark_ops.add_parser('list')
+    watermark_ops.add_parser('review',help='Open grouped watermark review in the browser')
+    watermark_ops.add_parser('serve-review',help='Run the local grouped watermark confirmation page')
+    discover=watermark_ops.add_parser('collect-history',help='Queue samples from sealed historical audit records')
+    discover.add_argument('--data-root',type=Path)
+    review_export=watermark_ops.add_parser('export-review')
+    review_export.add_argument('--output',type=Path,required=True)
+    review_import=watermark_ops.add_parser('apply-review')
+    review_import.add_argument('file',type=Path)
+    sample=watermark_ops.add_parser('add')
+    sample.add_argument('id');sample.add_argument('source',type=Path)
+    sample.add_argument('--bbox',type=float,nargs=4,required=True)
+    sample.add_argument('--type',dest='sample_type',choices=['TEXT','TEXT_AND_GRAPHIC','GRAPHIC','LOGO'],default='TEXT_AND_GRAPHIC')
+    sample.add_argument('--label')
+    sample.add_argument('--replace-pending',action='store_true')
+    approval=watermark_ops.add_parser('approve')
+    approval.add_argument('id');approval.add_argument('action',choices=['KEEP','REMOVE_TEXT'])
+    approval.add_argument('--reviewer',required=True);approval.add_argument('--sample-sha256',required=True)
+    disable_sample=watermark_ops.add_parser('disable')
+    disable_sample.add_argument('id')
     models=sub.add_parser('models',help='Install explicitly supplied local weights without inference')
     model_ops=models.add_subparsers(dest='operation',required=True)
     install=model_ops.add_parser('install-lama')
@@ -37,11 +59,13 @@ def main(argv=None):
     process=sub.add_parser('process',help='Run configured V2 audit, safe remediation, save and independent readback from one product URL')
     process.add_argument('url');process.add_argument('--config-dir',type=Path);process.add_argument('--data-root',type=Path)
     process.add_argument('--shop',type=int);process.add_argument('--audit-only',action='store_true')
+    process.add_argument('--select-shop',action='store_true',help='Select and verify the specified shop in each login session')
     process.add_argument('--resume',help='Continue this process Job; never repeat an unknown save')
     batch=sub.add_parser('process-batch',help='Run product URLs in consecutive groups')
     batch.add_argument('urls',nargs='*');batch.add_argument('--config-dir',type=Path);batch.add_argument('--data-root',type=Path)
     batch.add_argument('--stdin',action='store_true',help='Read one product URL per line')
     batch.add_argument('--shop',type=int);batch.add_argument('--audit-only',action='store_true')
+    batch.add_argument('--select-shop',action='store_true',help='Select and verify the specified shop in each login session')
     scheduled=sub.add_parser('scheduled-audit',help='Process new pending products during the Beijing audit window')
     scheduled.add_argument('--config-dir',type=Path);scheduled.add_argument('--data-root',type=Path)
     scheduled_mode=scheduled.add_mutually_exclusive_group()
@@ -49,6 +73,10 @@ def main(argv=None):
     scheduled_mode.add_argument('--run-now',action='store_true',help='Run one manual audit outside the scheduled window')
     scheduled_mode.add_argument('--review-report-only',action='store_true',help='Refresh the local review list without accessing the management system')
     scheduled.add_argument('--product-id',type=int,action='append',default=[],help='Select a pending product for a manual run (repeatable)')
+    browser=sub.add_parser('browser-audit',help='Run one persistent browser audit queue for the expected shop')
+    browser.add_argument('--expected-shop',type=int,required=True)
+    browser.add_argument('--job-dir',type=Path,required=True)
+    browser.add_argument('--config-dir',type=Path);browser.add_argument('--data-root',type=Path)
     ui=sub.add_parser('ui',help='Open the desktop product audit window')
     ui.add_argument('--config-dir',type=Path);ui.add_argument('--data-root',type=Path)
     snapshot=sub.add_parser('audit-snapshot',help='Re-audit sealed original images through existing V2; no site reads or writes')
@@ -56,6 +84,11 @@ def main(argv=None):
     snapshot.add_argument('--pid',type=int,required=True);snapshot.add_argument('--shop',type=int,required=True)
     snapshot.add_argument('--instruction',required=True)
     snapshot.add_argument('--config-dir',type=Path);snapshot.add_argument('--data-root',type=Path)
+    historical=sub.add_parser('review-candidates',help='Review sealed historical repair candidates with DeepSeek only')
+    historical.add_argument('--manifest',type=Path,required=True)
+    historical.add_argument('--output',type=Path,required=True)
+    historical.add_argument('--config-dir',type=Path)
+    historical.add_argument('--verify-only',action='store_true',help='Check the receipt fingerprints and pixels without model calls')
     workflow=sub.add_parser('workflow',help='Existing authorized V2 workflow CLI (arguments after --)')
     workflow.add_argument('arguments',nargs=argparse.REMAINDER)
     args=parser.parse_args(argv)
@@ -63,7 +96,11 @@ def main(argv=None):
         if args.command=='ui':
             from mye_c_automation.desktop import main as open_window
             return open_window(args.config_dir,args.data_root)
-        if args.command=='scheduled-audit':
+        if args.command=='browser-audit':
+            from mye_c_automation.browser_audit import run_browser_audit
+            result=run_browser_audit(expected_shop=args.expected_shop,job_dir=args.job_dir,
+                                     config_dir=args.config_dir,data_dir=args.data_root)
+        elif args.command=='scheduled-audit':
             from mye_c_automation.scheduled_audit import run_scheduled_audit
             result=run_scheduled_audit(config_dir=args.config_dir,data_dir=args.data_root,
                                        baseline_only=args.baseline_only,run_now=args.run_now,product_ids=args.product_id,
@@ -71,18 +108,21 @@ def main(argv=None):
         elif args.command=='audit-snapshot':
             from mye_c_automation.snapshot_audit import audit_snapshot
             result=audit_snapshot(args.source_job,args.pid,args.shop,instruction=args.instruction,config_dir=args.config_dir,data_dir=args.data_root)
+        elif args.command=='review-candidates':
+            from mye_c_automation.historical_review import review_candidates
+            result=review_candidates(args.manifest,args.output,args.config_dir,verify_only=args.verify_only)
         elif args.command=='process':
             from mye_c_automation.one_command import process_product
             from mye_c_automation.title_output import format_title_output, load_title_output
             layouts = load_title_output(args.config_dir)
-            result=process_product(args.url,config_dir=args.config_dir,data_dir=args.data_root,shop=args.shop,audit_only=args.audit_only,resume=args.resume)
+            result=process_product(args.url,config_dir=args.config_dir,data_dir=args.data_root,shop=args.shop,audit_only=args.audit_only,resume=args.resume,select_shop=args.select_shop)
             result = format_title_output(result, layouts)
         elif args.command=='process-batch':
             import sys
             from mye_c_automation.one_command import process_batch
             if args.stdin and args.urls:raise ValueError('Provide URLs either as arguments or through stdin.')
             urls=sys.stdin.read().split() if args.stdin else args.urls
-            result=process_batch(urls,config_dir=args.config_dir,data_dir=args.data_root,shop=args.shop,audit_only=args.audit_only)
+            result=process_batch(urls,config_dir=args.config_dir,data_dir=args.data_root,shop=args.shop,audit_only=args.audit_only,select_shop=args.select_shop)
         elif args.command=='doctor':
             import cv2
             from mye_c_automation.resources import resource_path
@@ -97,6 +137,30 @@ def main(argv=None):
         elif args.command=='configure':
             from mye_c_automation.configuration import initialize_config,check_configuration
             result=initialize_config(args.directory) if args.operation=='init' else check_configuration(args.directory,shop=args.shop,pid=args.pid)
+        elif args.command=='watermark-library':
+            from mye_c_automation.watermark_library import (
+                add_sample, apply_review, approve, disable, export_review, list_samples,
+            )
+            if args.operation in {'review','serve-review'}:
+                from mye_c_automation.watermark_review_web import serve_review
+                return serve_review(open_browser=args.operation=='review')
+            if args.operation=='collect-history':
+                from mye_c_automation.paths import data_root
+                from mye_c_automation.watermark_review_queue import collect_history,publish_queue
+                result=publish_queue(collect_history(data_root(args.data_root)))
+            elif args.operation=='add':
+                result=add_sample(None,args.id,args.source,args.bbox,content_type=args.sample_type,label=args.label,
+                                  replace_pending=args.replace_pending)
+            elif args.operation=='approve':
+                result=approve(None,args.id,args.action,reviewer=args.reviewer,sample_sha256=args.sample_sha256)
+            elif args.operation=='disable':
+                result=disable(None,args.id)
+            elif args.operation=='export-review':
+                result=export_review(args.output)
+            elif args.operation=='apply-review':
+                result=apply_review(args.file)
+            else:
+                result=list_samples()
         elif args.command=='models':
             from mye_c_automation.model_resources import install_lama
             result=install_lama(args.source,args.destination,args.sha256)
@@ -135,10 +199,16 @@ def main(argv=None):
             from mye_c_automation.workflow_runner import main as run
             return run(args.arguments[1:] if args.arguments[:1]==['--'] else args.arguments) or 0
         print(json.dumps(result,ensure_ascii=False))
+        if args.command=='review-candidates':
+            return 0 if result['status'] in {'COMPLETE','VERIFIED_INPUTS'} else 3
+        if args.command=='browser-audit':
+            return {'done':0,'paused':3,'error':2,'queued':3,'running':3}[result['state']]
         if args.command=='scheduled-audit':
             if result.get('review_report_error'):return 2
             return {'ERROR':2,'RECOVERY_REQUIRED':3}.get(result['status'],0)
-        if args.command=='process-batch' and result['halted']:return 3
+        if args.command=='process-batch':
+            queued={row['pid'] for row in result['items'] if row['result'].get('status')=='DISCOVERY_QUEUED'}
+            if result['halted'] or set(result.get('skipped_ids',[]))-queued:return 3
         if args.command=='process':
             if result.get('technical_status') in {'APPLY_UNKNOWN','RESERVED','TRANSLATION_PENDING','STATUS_TRANSITION_UNVERIFIED'}:return 3
             if result.get('status') in {'ERROR','FAILED'}:return 2

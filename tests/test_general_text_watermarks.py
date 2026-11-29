@@ -36,6 +36,74 @@ def text_fixture(root,*,large=False,multiple=False,alpha=False):
 
 
 class GeneralTextWatermarkTests(unittest.TestCase):
+    def test_first_pass_checks_coverage_even_when_a_partial_template_matched(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            request, _, _ = text_fixture(root)
+            w, h = request['image_width'], request['image_height']
+            ink = Image.new('L', (w,h))
+            ImageDraw.Draw(ink).text((94,125), 'ABCDEF GHIJ', fill=255, font=ImageFont.load_default(size=27))
+            source = Image.new('RGB', (w,h), (120,120,120))
+            source.paste((255,255,255), (0,0,w,h), ink)
+            source.save(request['image_path'])
+            request['image_sha256'] = hashlib.sha256(Path(request['image_path']).read_bytes()).hexdigest()
+            x0,y0,x1,y1 = ink.getbbox()
+            request['watermarks'][0].update(bbox=[(x0-3)/w,(y0-3)/h,(x0+.72*(x1-x0))/w,(y1+3)/h],opacity=1)
+            result = self.process(request, root/'out')
+            self.assertEqual(result['processing_status'], 'PROCESSED',result.get('failure_reason'))
+            plan = result['mask_plans'][0]
+            self.assertTrue(plan['template_geometry'])
+            self.assertEqual(plan['strategy'], 'EDGE_RECOVERED_TEXT')
+            mask = np.array(Image.open(result['mask_paths'][0])) > 0
+            self.assertGreater(np.mean(mask[np.array(ink)>0]), .98)
+
+    def test_first_pass_repairs_text_cut_off_by_the_hint_on_a_gradient(self):
+        for outline in (False, True):
+            with self.subTest(outline=outline), tempfile.TemporaryDirectory() as d:
+                self.assert_clipped_text_restored(Path(d), outline)
+
+    def assert_clipped_text_restored(self, root, outline):
+        request, _, _ = text_fixture(root)
+        w, h = request['image_width'], request['image_height']
+        gradient = np.linspace(65, 155, w, dtype=np.uint8)
+        clean = np.broadcast_to(gradient[None, :, None], (h, w, 3)).copy()
+        layer = Image.new('L', (w, h))
+        font = ImageFont.load_default(size=27)
+        ImageDraw.Draw(layer).text((94, 125), 'Sample overlay', fill=255, stroke_width=1, font=font)
+        source = Image.fromarray(clean).convert('RGBA')
+        overlay = Image.new('RGBA',(w,h))
+        ImageDraw.Draw(overlay).text((94,125),'Sample overlay',font=font,fill='white',
+                                     stroke_width=3 if outline else 1,
+                                     stroke_fill=(195,24,31) if outline else 'white')
+        ink = np.array(overlay)[:,:,3] > 0
+        source = Image.alpha_composite(source,overlay).convert('RGB')
+        source.save(request['image_path'])
+        request['image_sha256'] = hashlib.sha256(Path(request['image_path']).read_bytes()).hexdigest()
+        x0, y0, x1, y1 = layer.getbbox()
+        request['watermarks'][0].update(bbox=[(x0+16)/w,y0/h,x1/w,(y1-5)/h],opacity=1)
+        request['background_complexity'] = 'UNKNOWN'
+        result = self.process(request, root/'out', policy={'opencv_max_mask_area':.06})
+        self.assertEqual(result['processing_status'], 'PROCESSED', (result['failure_reason'],result.get('mask_plans')))
+        self.assertEqual(result['algorithm_used'], ['LOCAL_BACKGROUND_PLANE'])
+        mask = np.array(Image.open(result['mask_paths'][0])) > 0
+        output = np.array(Image.open(result['output_path']))
+        self.assertGreater(np.mean(mask[ink]), .99)
+        self.assertLess(np.mean(np.abs(output[ink].astype(float)-clean[ink])), 3)
+        self.assertTrue(np.array_equal(output[~mask], np.array(source)[~mask]))
+        request['watermarks'][0]['subject_overlap'] = True
+        subject = self.process(request, root/'subject', lama=self.restore_plain_background,
+                               policy={'opencv_max_mask_area':.06})
+        self.assertEqual(subject['algorithm_used'], ['LAMA_INPAINT'])
+        self.assertEqual(subject['mask_plans'][0]['strategy'], 'EDGE_RECOVERED_TEXT')
+        request['watermarks'][0]['subject_overlap'] = False
+        request['preserve_regions'] = [dict(kind='PACKAGING_PRINT',
+            bbox=[(x0+3)/w,y0/h,(x0+10)/w,y1/h])]
+        protected = self.process(request, root/'protected', lama=self.restore_plain_background)
+        self.assertEqual(protected['processing_status'], 'PROCESSED')
+        protected_mask = np.array(Image.open(protected['mask_paths'][0]))
+        self.assertFalse(protected_mask[y0:y1+1,x0+3:x0+11].any())
+        self.assertIn({'reason':'EDGE_RECOVERY_PROTECTED_OVERLAP'},protected['mask_plans'][0]['sample_failures'])
+
     @staticmethod
     def restore_plain_background(image,mask):
         image[mask>0]=[240,240,240]
@@ -205,7 +273,7 @@ class GeneralTextWatermarkTests(unittest.TestCase):
                 with patch('mye_c_automation.image_repairs_v2.lama_torchscript',return_value=self.restore_plain_background):
                     result=V2WorkflowTests().scenario(root,['REMOVE_TEXT','KEEP'],asset_images={0:r['image_path']},
                         observation_transform=transform,image_options=dict(lama_model_path=str(model),watermark_processing=dict(auto_text_masks=True)),quality_fail=quality)
-                self.assertGreaterEqual(result['calls'].count('image_quality_v2'),1)
+                self.assertGreaterEqual(result['calls'].count('vision_quality'),1)
                 self.assertEqual(result['writer'].uploads,0 if quality else 1)
                 import json
                 receipt=next(result['root'].glob('v2_candidates/**/processing-result.json'))

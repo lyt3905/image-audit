@@ -31,6 +31,27 @@ class PendingReader:
 
 
 class ScheduledAuditTests(unittest.TestCase):
+    def test_review_report_keeps_missing_detail_without_reporting_a_main_image_limit(self):
+        from mye_c_automation.job_manager import atomic_json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = 'JOB_' + 'a' * 32
+            ledger = root / 'ledger' / 'scheduled-image-audit.json'
+            ledger.parent.mkdir()
+            path = root / 'jobs' / job
+            path.mkdir(parents=True)
+            atomic_json(ledger, dict(shop=7, products={'1': dict(status='DEFERRED', job_id=job)}))
+            atomic_json(path / 'process_result.json', dict(pid=1, shop=7, deferred_items=[
+                dict(target={}, reasons=['EXISTING_IMAGE_STRUCTURE_REQUIRES_REVIEW'])]))
+            atomic_json(path / 'audit_product.json', dict(images={'main': list(range(7)), 'detail': []}))
+            policy = path / 'automation_policy_summary.json'
+            for accepts_excess in (True, False):
+                atomic_json(policy, {'config': {'allow_main_excess_in_scheduled_audit': accepts_excess}})
+                report = run_scheduled_audit(data_dir=root, review_report_only=True)
+                text = Path(report['review_report']).read_text(encoding='utf-8')
+                self.assertIn('\u7f3a\u5c11\u8be6\u60c5\u56fe', text)
+                self.assertNotIn('\u4e3b\u56fe\u6570\u91cf\u8d85\u8fc7 6 \u5f20', text)
+
     def test_review_report_rebuilds_from_local_jobs_without_site_access(self):
         from mye_c_automation.job_manager import atomic_json
         from PIL import Image
@@ -164,7 +185,9 @@ class ScheduledAuditTests(unittest.TestCase):
 
             self.assertEqual(scan()['status'], 'BASELINE_CREATED')
             reader.ids = [8, 7, 6, 5]
-            self.assertEqual(scan()['status'], 'RECOVERY_REQUIRED')
+            result = scan()
+            self.assertEqual(result['status'], 'RECOVERY_REQUIRED')
+            self.assertTrue(result['halted'])
             self.assertEqual(calls, [(7, None)])
             reader.ids = [8, 6, 5]
             scan()

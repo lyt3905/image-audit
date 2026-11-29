@@ -12,13 +12,16 @@ class AutomationPolicy:
         self.config = json.loads(json.dumps(config))
         c = self.config
         if 'DESCRIPTION_URL_REMAP' in c.get('allow_actions',{}):raise ValueError('DESCRIPTION_PERMISSION_MIGRATION_REQUIRED: remove DESCRIPTION_URL_REMAP')
-        known={'schema','enabled','mode','shop_allowlist','pid_allowlist','max_products_per_run','max_site_save_per_job','max_uploads_per_job','max_ai_requests_per_job','allow_actions','local_pool_index','allow_snapshot_sku_rows','delete_decorated_composites','trim_seven_main_before_audit','title_rewrite'}|set(MANDATORY)
+        known={'schema','enabled','mode','shop_allowlist','pid_allowlist','max_products_per_run','max_site_save_per_job','max_uploads_per_job','max_ai_requests_per_job','allow_actions','local_pool_index','allow_snapshot_sku_rows','delete_decorated_composites','trim_seven_main_before_audit','allow_main_excess_in_scheduled_audit','title_rewrite'}|set(MANDATORY)
         if set(c)-known:raise ValueError('UNKNOWN_AUTOMATION_POLICY_FIELD')
         title=c.get('title_rewrite',{})
         if (not isinstance(title,dict) or set(title)-{'retries','retry_delay','confirmed_facts'} or type(title.get('retries',1)) is not int or not 0<=title.get('retries',1)<=5 or type(title.get('retry_delay',1)) not in (int,float) or not 0<=title.get('retry_delay',1)<=30 or not isinstance(title.get('confirmed_facts',[]),list) or len(title.get('confirmed_facts',[]))>10 or any(not isinstance(f,str) or not f.strip() or len(f)>2000 for f in title.get('confirmed_facts',[]))):raise ValueError('INVALID_TITLE_REWRITE_OPTIONS')
         if 'allow_snapshot_sku_rows' in c and type(c['allow_snapshot_sku_rows']) is not bool:raise ValueError('INVALID_SNAPSHOT_SKU_PERMISSION')
         if 'delete_decorated_composites' in c and type(c['delete_decorated_composites']) is not bool:raise ValueError('INVALID_COMPOSITE_DELETION_POLICY')
         if 'trim_seven_main_before_audit' in c and type(c['trim_seven_main_before_audit']) is not bool:raise ValueError('INVALID_MAIN_PREFLIGHT_POLICY')
+        # Accept old policy files and preserve their hashes for existing jobs.
+        if type(c.get('allow_main_excess_in_scheduled_audit', False)) is not bool:
+            raise ValueError('INVALID_SCHEDULED_MAIN_COUNT_POLICY')
         if 'local_pool_index' in c and (type(c['local_pool_index']) is not str or not c['local_pool_index'].strip()):raise ValueError('INVALID_LOCAL_POOL_INDEX')
         if c.get('schema') != 'automation-policy/v1' or c.get('mode') != 'auto_apply':
             raise ValueError('INVALID_AUTOMATION_POLICY')

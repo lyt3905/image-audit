@@ -104,5 +104,9 @@ class SamplePrintTests(unittest.TestCase):
                 with patch('mye_c_automation.image_repairs_v2.lama_torchscript',return_value=backend):
                     s=V2WorkflowTests().scenario(root,['REMOVE_TEXT','KEEP'],asset_images={0:source},
                         observation_transform=transform,image_options={'lama_model_path':str(model)},quality_fail=failure)
-                self.assertEqual(s['writer'].uploads,0 if failure else 1)
-                if not failure:self.assertTrue(s['result']['content_validation']['ok'])
+                # PRINT_RESTORE is a sealed local refinement mode. A model cannot
+                # request it in a new planning response.
+                self.assertEqual(s['writer'].uploads,0)
+                self.assertNotIn('vision_quality',s['calls'])
+                preflight=json.loads((s['root']/'watermark_preflight.json').read_bytes())
+                self.assertTrue(any('preserve_regions/0/scope' in (v.get('reason') or '') for v in preflight['items'].values()))

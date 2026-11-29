@@ -18,7 +18,7 @@ from mye_c_automation.workflow_runner import run_automatic
 
 
 class V2WorkflowTests(unittest.TestCase):
-    def scenario(self,root,actions,mode='auto_apply',rights='OWNED_OR_LICENSED',quality_fail=False,edit_backend=False,save_timeout=False,box=False,corrupt_readback=None,image_options=None,product_id=1,ledger_path=None,reference_only=False,sku_on_first=False,missing_sku_id=False,upload_fail=False,watermark_color='red',snapshot_sku_rows=False,two_sku_rows=False,product_transform=None,asset_images=None,observation_transform=None):
+    def scenario(self,root,actions,mode='auto_apply',rights='OWNED_OR_LICENSED',quality_fail=False,edit_backend=False,save_timeout=False,box=False,corrupt_readback=None,image_options=None,product_id=1,ledger_path=None,reference_only=False,sku_on_first=False,missing_sku_id=False,upload_fail=False,watermark_color='red',snapshot_sku_rows=False,two_sku_rows=False,product_transform=None,asset_images=None,observation_transform=None,current_style_policy=False,legacy_geometry='library_keep_only',quality_transform=None,blind_statuses=None,wire_transform=None):
         from mye_c_automation.full_product_audit import download_only
         assets={};digest_actions={}
         for n,action in enumerate(actions):
@@ -73,13 +73,25 @@ class V2WorkflowTests(unittest.TestCase):
         # Existing scenarios retain explicit legacy retry coverage. The new
         # fallback tests exercise the enabled/default production route separately.
         options={'rights':rights,'watermark_processing':{'ocr_fallback':False}};options.update(image_options or {})
-        job=manager.create(product_id,7,{'ai_requests':80,'full_resolution_images':40},mode=mode,image_workflow='v2',image_options=options,model_budget={'mode':'RECORD_ONLY','usage_source':'FAKE_TRANSPORT'})
+        # Replay the pre-style-library job format for the legacy repair scenarios.
+        from contextlib import nullcontext
+        legacy_policy={'watermark_geometry':legacy_geometry} if legacy_geometry else {}
+        with nullcontext() if current_style_policy else patch('mye_c_automation.global_styles.job_policy',return_value=legacy_policy):
+            job=manager.create(product_id,7,{'ai_requests':80,'full_resolution_images':40},mode=mode,image_workflow='v2',image_options=options,model_budget={'mode':'RECORD_ONLY','usage_source':'FAKE_TRANSPORT'})
         directory=manager.directory(job['job_id'])
         budget=BudgetManager(job['budget'],directory/'budget.sqlite')
         calls=[]
         def transport(model,item,context):
             self.assertNotIn('descriptionJson',context);self.assertNotIn('scene',json.dumps(item));calls.append(item['task_type'])
             phase=item['task_type'].removeprefix('vision_')
+            if phase=='blind_read':
+                parts=item['messages'][0]['content']
+                crops=[part['text'] for part in parts[1:] if part.get('type')=='text' and part['text'].startswith('CROP_')]
+                statuses=blind_statuses(crops) if blind_statuses else ['UNREADABLE']*len(crops)
+                self.assertEqual(len(statuses),len(crops))
+                reply=dict(readings=[dict(position=i,status=status,text='STORE' if status=='READABLE' else '')
+                                     for i,status in enumerate(statuses,1)])
+                return {'choices':[{'message':{'content':json.dumps(reply)}}],'usage':{'prompt_tokens':20,'completion_tokens':20,'total_tokens':40}}
             if phase=='quality':
                 checks={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')}
                 if quality_fail:checks['identity_preserved' if quality_fail=='identity' else 'overlay_removed']=False
@@ -89,6 +101,7 @@ class V2WorkflowTests(unittest.TestCase):
                         watermark_id='residual', group_id='g0', action='REMOVE_TEXT',
                         kind='STORE_WATERMARK', owner='THIRD_PARTY_STORE',
                         content_type='TEXT', bbox=[.024,.925,.053,.94])]
+                if quality_transform:result=quality_transform(result,item)
 
             else:
                 action=digest_actions[item['sha256']];result=observation(dict(item,image_type='MAIN',evidence_ids=['SOURCE']),action)
@@ -97,7 +110,9 @@ class V2WorkflowTests(unittest.TestCase):
                     result['sku_suitability'].update(is_retail_box_photo=True,recommended_group='WITH_RETAIL_BOX')
                 if action=='REMOVE_TEXT':result['watermarks']=[dict(kind='STORE_WATERMARK',bbox=[.02,.92,.12,.95],confidence=.95,preserve_overlap_risk='LOW')]
                 if observation_transform:result=observation_transform(result,item)
-            return {'choices':[{'message':{'content':json.dumps(staged_reply(result,phase))}}],'usage':{'prompt_tokens':20,'completion_tokens':20,'total_tokens':40}}
+            reply=staged_reply(result,phase,whole_image_overlay_scan=item.get('whole_image_overlay_scan',False))
+            if wire_transform:wire_transform(phase,reply)
+            return {'choices':[{'message':{'content':json.dumps(reply)}}],'usage':{'prompt_tokens':20,'completion_tokens':20,'total_tokens':40}}
         judge=JudgeClient(budget,directory/'cache',transport=transport,retries=0)
         from mye_c_automation.visual_quality import VisualQualityInspector
         inspector=VisualQualityInspector(directory,job,judge=judge)
@@ -109,7 +124,7 @@ class V2WorkflowTests(unittest.TestCase):
         if edit_backend:
             def edit(source,context,obs,dest):
                 self.assertNotIn('descriptionJson',context)
-                im=Image.open(source).convert('RGB');ImageDraw.Draw(im).rectangle((0,740,100,790),fill='white');ImageDraw.Draw(im).point((1,1),fill='gray')
+                im=Image.open(source).convert('RGB');ImageDraw.Draw(im).rectangle((0,740,100,790),fill='white');ImageDraw.Draw(im).point((20,748) if obs.get('watermarks') else (1,1),fill='gray')
                 path=dest/'edited.png';im.save(path)
                 result={'candidate_path':str(path),'usage':{'prompt_tokens':5,'completion_tokens':5,'total_tokens':10}}
                 if edit_backend=='unknown_usage':result.pop('usage')
@@ -170,8 +185,55 @@ class V2WorkflowTests(unittest.TestCase):
             s=self.scenario(root,['REMOVE_TEXT','KEEP'],quality_fail=True)
             self.assertEqual(s['writer'].uploads,0)
             records=json.loads((s['root']/'v2_quality.json').read_text())['items']
-            self.assertEqual([r['route'] for r in records],['local','cross_image','residual','OPENCV_TELEA','OPENCV_NS'])
+            self.assertEqual([r['route'] for r in records],['local','cross_image','residual','OPENCV_TELEA','OPENCV_NS','text_blur'])
             self.assertTrue(all(not r['ok'] for r in records))
+
+    def test_readable_text_gets_one_bounded_blur_then_normal_save_checks(self):
+        from mye_c_automation.image_repairs_v2 import deterministic_quality, protected_region_comparison
+
+        request_phase = JudgeClient.request_vision_phase
+
+        def review(client, phase, item, context):
+            if phase != 'quality' or Path(item['local']).name != 'text-blurred.png':
+                return request_phase(client, phase, item, context)
+            return {'result': dict(decision='MATCH', abstain=False, reason='Text is unreadable',
+                checks={key: True for key in ('identity_preserved', 'packaging_preserved',
+                    'protected_print_preserved', 'overlay_removed')}, residual_watermarks=[])}
+
+        def protect(row, item):
+            row['preserve_regions'] = [dict(kind='PRODUCT_PRINT', bbox=[.31,.27,.45,.45])]
+            return row
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(JudgeClient, 'request_vision_phase', review):
+            result = self.scenario(Path(directory), ['REMOVE_TEXT', 'KEEP'], quality_fail=True,
+                                   observation_transform=protect, legacy_geometry=None)
+            records = json.loads((result['root']/'v2_quality.json').read_text())['items']
+            self.assertEqual(result['writer'].uploads, 1)
+            self.assertEqual(result['writer'].saves, 1)
+            self.assertTrue(result['result']['content_validation']['ok'])
+            self.assertEqual(sum(row['route']=='text_blur' for row in records), 1)
+            repair = records[-1]['repair']
+            self.assertTrue(deterministic_quality(repair['input_path'], repair['output_path'], repair['mask_path'])['ok'])
+            comparison = protected_region_comparison(repair['input_path'], repair['output_path'],
+                                                    repair['execution_observation'], repair['mask_path'])
+            self.assertGreater(comparison['protected_pixels'], 0)
+            self.assertEqual(comparison['mask_overlap_pixels'], 0)
+
+    def test_text_blur_refuses_overlapping_protection_large_areas_and_non_text(self):
+        from mye_c_automation.image_repairs_v2 import text_blur_mask
+
+        mark = dict(action='REMOVE_TEXT', kind='STORE_WATERMARK', content_type='TEXT', bbox=[.1,.1,.5,.17])
+        options = dict(max_mask_area=.25)
+        cases = (
+            (mark, [dict(kind='PACKAGING_PRINT', scope='PRINT_RESTORE', bbox=[.4,.1,.6,.2])],
+             'PROTECTED_REGION_OVERLAP'),
+            (mark, [dict(kind='PACKAGING_PRINT', bbox=[.4,.18,.6,.2])], 'PROTECTED_REGION_OVERLAP'),
+            (dict(mark, bbox=[.1,.1,.7,.4]), [], 'MASK_AREA'),
+            (dict(mark, content_type='LOGO'), [], 'TEXT_BLUR_EXPLICIT_TEXT_REGIONS_REQUIRED'),
+        )
+        for target, protected, expected in cases:
+            with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, expected):
+                text_blur_mask((400, 400), dict(watermarks=[target], preserve_regions=protected), options)
 
     def test_configured_fake_edit_uses_existing_budget_and_quality(self):
         import sqlite3
@@ -227,7 +289,7 @@ class V2WorkflowTests(unittest.TestCase):
         import os
         from mye_c_automation import workflow_runner
         from mye_c_automation.job_manager import atomic_json
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             base=Path(directory);atomic_json(base/'site.json',{})
             config=copy.deepcopy(CONFIG);atomic_json(base/'policy.json',config)
             seen=[]

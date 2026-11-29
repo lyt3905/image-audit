@@ -23,7 +23,7 @@ class PureTextDeletionTests(unittest.TestCase):
         result=self.decide(client)
         self.assertEqual(result['decision'],'DELETE')
         self.assertFalse(result['reason_codes'])
-        self.assertEqual(result['observation']['watermarks'][0]['owner'],'UNKNOWN')
+        self.assertNotIn('watermarks',result['observation'])
         self.assertEqual(len(calls),1)
 
     def test_explicit_model_delete_is_not_vetoed_by_unknown_text_owner(self):
@@ -34,7 +34,7 @@ class PureTextDeletionTests(unittest.TestCase):
         result=self.decide(client)
         self.assertEqual(result['decision'],'DELETE')
         self.assertEqual(result['reason_codes'],[])
-        self.assertEqual(result['results'][0]['watermarks'][0]['owner'],'UNKNOWN')
+        self.assertNotIn('watermarks',result['results'][0])
 
     def test_pure_text_keep_is_not_silently_changed_to_delete(self):
         client,_=self.client(lambda m,i:text_notice(i,'KEEP'))

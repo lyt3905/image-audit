@@ -8,6 +8,29 @@ import numpy as np
 from mye_c_automation.job_manager import atomic_json
 from mye_c_automation.candidate_quality import sha256
 
+
+def pending_review_inputs(receipt):
+    from .ai_judge.staged_vision import fingerprint
+
+    receipt = Path(receipt)
+    entry = json.loads(receipt.read_bytes())
+    if receipt.parent.name != 'pending_reviews' or receipt.stem != fingerprint(entry):
+        raise ValueError('PENDING_RECEIPT_CHANGED')
+    images = {}
+    for key in ('source', 'candidate', 'mask'):
+        stamp = entry[key]
+        if stamp is None and key == 'mask':
+            images[key] = None
+            continue
+        if not isinstance(stamp, str) or len(stamp) != 64 or any(c not in '0123456789abcdef' for c in stamp):
+            raise ValueError('PENDING_INPUT_CHANGED')
+        path = receipt.parent / 'images' / stamp
+        if sha256(path) != stamp:
+            raise ValueError('PENDING_INPUT_CHANGED')
+        images[key] = path
+    return entry, images
+
+
 class VisualQualityInspector:
     def __init__(self,directory,job,judge=None,ocr_engine=None):
         self.root=Path(directory);self.job=job;self.engine=ocr_engine;self.budget=None
@@ -25,16 +48,90 @@ class VisualQualityInspector:
     def close(self):
         if self.budget: self.budget.close()
 
+    def _queue_review(self,source,candidate,mask,context,action,observation):
+        from .ai_judge.client import safe_payload
+        from .ai_judge.staged_vision import fingerprint
+        from tempfile import NamedTemporaryFile
+        import os
+        queue=self.root/'pending_reviews'
+        blobs=queue/'images'
+        blobs.mkdir(parents=True,exist_ok=True)
+        def snapshot(path):
+            if path is None:return None
+            data=Path(path).read_bytes()
+            key=hashlib.sha256(data).hexdigest()
+            target=blobs/key
+            if not target.exists():
+                with NamedTemporaryFile(dir=blobs,delete=False) as tmp:
+                    tmp.write(data)
+                os.replace(tmp.name,target)
+            return key
+        entry=dict(source=snapshot(source),candidate=snapshot(candidate),mask=snapshot(mask),
+                   action=action,context=safe_payload({},context)['context'],observation=observation,
+                   model_config_sha256=getattr(self.judge,'config_sha256',None),
+                   watermark_policy=self.job.get('watermark_policy'))
+        if self.job.get('watermark_coverage'):
+            entry['watermark_coverage'] = self.job['watermark_coverage']
+        path=queue/(fingerprint(entry)+'.json')
+        atomic_json(path,entry)
+        return str(path)
+
+    def resume_review(self,receipt):
+        """Recheck the saved inputs with the current inspector and its validated model cache."""
+        receipt = Path(receipt)
+        if receipt.parent.resolve() != (self.root / 'pending_reviews').resolve():
+            raise ValueError('PENDING_RECEIPT_CHANGED')
+        entry, images = pending_review_inputs(receipt)
+        if (entry['model_config_sha256']!=getattr(self.judge,'config_sha256',None)
+                or entry['watermark_policy']!=self.job.get('watermark_policy')
+                or entry.get('watermark_coverage') != self.job.get('watermark_coverage')):
+            raise ValueError('PENDING_POLICY_CHANGED')
+        return self.inspect_v2(images['source'], images['candidate'], entry['context'], entry['action'],
+                               images['mask'], observation=entry['observation'])
+
     def inspect_v2(self,source,candidate,context,action,mask=None,*,observation=None):
         """Vision-only semantics plus deterministic bytes; no legacy inspector."""
         from mye_c_automation.image_repairs_v2 import deterministic_quality
         from mye_c_automation.ai_judge.client import safe_payload
-        checked=deterministic_quality(source,candidate,mask)
+        checked=deterministic_quality(source,candidate,mask,local_crop=(observation or {}).get('local_style_crop') is True)
         if not checked['ok']:return dict(checked,quality_status='FAIL_UNKNOWN')
         item=self._item('image_quality_v2',candidate,'V2_QUALITY')
+        item['confirmed_style_review']=self.job.get('watermark_policy')=='confirmed_styles_v1' and action=='REMOVE_TEXT'
+        item['whole_image_overlay_scan']=(self.job.get('watermark_coverage') == 'whole_image_v1'
+                                          and not (observation or {}).get('local_style_crop'))
         item['purpose']=action
+        if (observation or {}).get('blind_read_verified') or (observation or {}).get('gcc_blind_read_verified'):
+            item['blind_read_verified']=True
+            if (observation or {}).get('badge_text_only') is True:
+                item['badge_text_only']=True
         item['extra_images']=[dict(path=str(source),image_id='SOURCE',sha256=sha256(source))]
         item['evidence_ids'].append('SOURCE')
+        aligned_logo_review=(observation or {}).get('aligned_logo_repair') is True
+        if aligned_logo_review:
+            if mask is None or not observation.get('watermarks'):
+                return dict(checked,ok=False,quality_status='ALIGNED_LOGO_EVIDENCE_MISSING')
+            from .aligned_logo_repair import compare_regions
+            detail=self.evidence/(item['id']+'-repair-detail.png')
+            compare_regions(source,candidate,observation['watermarks']).save(detail)
+            label='REPAIR_DETAIL_SOURCE_LEFT_CANDIDATE_RIGHT'
+            item['extra_images'].append(dict(path=str(detail),image_id=label,sha256=sha256(detail)))
+            item['evidence_ids'].append(label)
+            item['reason']=(
+                'Strict local repair review. The detail sheet pairs original on the left and candidate on the right, '
+                'one row for each repair area. Compare product contours continuing into and out of the formerly '
+                'covered region. Fail identity_preserved for any new discontinuity, cut, blur, smear, added shape, '
+                'texture damage, or edge distortion on the toy. A reconstructed area whose integrity cannot be '
+                'assessed requires UNCERTAIN. Fail overlay_removed for any recognizable logo, lettering, outline '
+                'or visible ghost of either mark. A visible toy fragment that ends in repaired white background '
+                'or a broken connection between parts fails identity_preserved. Require a clean background and '
+                'inspect the whole candidate. Keep the reason under 350 characters.')
+            if observation.get('residual_refinement_regions'):
+                zoom=self.evidence/(item['id']+'-residual-detail.png')
+                compare_regions(source,candidate,observation['residual_refinement_regions'],magnify=True).save(zoom)
+                label='RESIDUAL_DETAIL_SOURCE_LEFT_CANDIDATE_RIGHT'
+                item['extra_images'].append(dict(path=str(zoom),image_id=label,sha256=sha256(zoom)))
+                item['evidence_ids'].append(label)
+                item['reason']+=' Use the extra magnified residual detail to verify that product lettering and edges remain intact.'
         if observation is not None:
             item['repair_observation']={k:observation[k] for k in ('schema_version','decision','watermarks','preserve_regions','background_complexity') if k in observation}
         if mask is not None:
@@ -58,7 +155,7 @@ class VisualQualityInspector:
                     path=self.evidence/(item['id']+'-detail-'+str(index)+'.png');crop.save(path)
                     label='CANDIDATE_DETAIL_'+str(index);item['extra_images'].append(dict(path=str(path),image_id=label,sha256=sha256(path)))
                     item['evidence_ids'].append(label)
-            item['reason']='Additional CANDIDATE_DETAIL crops show unchanged candidate pixels at numerical matches of the source-approved pattern. Verify them visually; the numerical match is not a new ownership/content label. Do not assume the image is clean because local repair ran.'
+            item['reason']=(item.get('reason') or '')+' Additional CANDIDATE_DETAIL crops show unchanged candidate pixels at numerical matches of the source-approved pattern. Verify them visually; the numerical match is not a new ownership/content label. Do not assume the image is clean because local repair ran.'
         from mye_c_automation.image_repairs_v2 import protected_region_comparison
         comparison=protected_region_comparison(source,candidate,observation,mask)
         comparison_directory=self.evidence/'protection_comparisons';comparison_directory.mkdir(exist_ok=True)
@@ -85,9 +182,19 @@ class VisualQualityInspector:
             response=self.judge.request_vision_phase('quality',item,safe_payload({},context)['context'])
             row=dict(response['result'],task_type='image_quality_v2',item_id=item['id'],evidence_ids=item['evidence_ids'])
             result=dict(status='CLEAN' if row['decision']=='MATCH' and not row['abstain'] else 'NEEDS_REVIEW',results=[row],models=list(models),staged_evidence=response)
-        except (ValueError,OSError,TypeError,KeyError) as exc:result=dict(status='NEEDS_REVIEW',results=[],models=list(models),error=str(exc))
+        except (OSError,RuntimeError) as exc:
+            if isinstance(exc,RuntimeError) and str(exc)!='MODEL_REVIEW_PENDING':raise
+            receipt=self._queue_review(source,candidate,mask,context,action,observation)
+            cause = getattr(exc, 'reason', exc)
+            transport_error = dict(type=type(exc).__name__, winerror=getattr(cause, 'winerror', None),
+                                   http_status=getattr(exc, 'code', None))
+            return dict(checked,ok=False,quality_status='MODEL_REVIEW_PENDING',pending_review=receipt,
+                        transport_error=transport_error)
+        except (ValueError,TypeError,KeyError) as exc:result=dict(status='NEEDS_REVIEW',results=[],models=list(models),error=str(exc))
         rows=result.get('results',[])
         ok=(result.get('status')=='CLEAN' and len(rows)==1 and result.get('models')==list(models) and all(r.get('decision')=='MATCH' and not r.get('abstain') and all(r['checks'].values()) for r in rows))
+        if aligned_logo_review:
+            ok=ok and (rows[0].get('overlay_scan') or {}).get('status')=='NONE' and not rows[0].get('residual_watermarks')
         status='PASS' if ok else 'FAIL_UNKNOWN'
         if not ok and len(rows)==1 and all(r and not r.get('abstain') and 'checks' in r for r in rows):
             if any(not all(r['checks'][k] for k in ('identity_preserved','packaging_preserved','protected_print_preserved')) for r in rows):status='FAIL_IDENTITY'
@@ -96,7 +203,19 @@ class VisualQualityInspector:
             ok=False
             if status!='FAIL_IDENTITY':status='FAIL_WATERMARK_REMAINS'
         elif guard['status']=='UNRESOLVED':ok=False;status='FAIL_UNKNOWN'
+        if aligned_logo_review:
+            from .aligned_logo_repair import subject_contacts
+            reference_ids=observation.get('aligned_logo_reference_ids',[])
+            overlap=subject_contacts(source_pixels,mask_pixels,[mark for mark in observation['watermarks']
+                                                               if mark['watermark_id'] not in reference_ids])
+            if overlap and ok:
+                ok=False;status='OVERLAP_NEEDS_REVIEW'
         output=dict(checked,ok=ok,quality_status=status,judgement=result,pixel_residual_guard=guard,confidence_policy='NOT_REQUESTED',evidence_ids=item['evidence_ids'])
+        if aligned_logo_review:
+            output['aligned_logo_review']=True
+            output['aligned_logo_subject_contacts']=overlap
+        if rows and 'overlay_scan' in rows[0]:
+            output['overlay_scan'] = rows[0]['overlay_scan']
         output.update(protected_region_comparison=comparison,protection_review_status='PASS' if ok else 'NOT_PASSED',
             protection_comparison_path=str(comparison_path),protection_comparison_sha256=sha256(comparison_path))
         atomic_json(self.evidence/(item['id']+'.json'),output)
@@ -193,8 +312,8 @@ class VisualQualityInspector:
         image=cv2.imdecode(np.frombuffer(candidate.read_bytes(),np.uint8),cv2.IMREAD_COLOR)
         if image is None: raise ValueError('CANDIDATE_DECODE_FAILED')
         if self.engine is None:
-            from rapidocr_onnxruntime import RapidOCR
-            self.engine=RapidOCR()
+            from mye_c_automation.ocr_runtime import create_ocr
+            self.engine=create_ocr()
         ocr,hits,classifiers=run_ocr(self.engine,image,title_text=str(context.get('title') or ''))
         item=self._item('remedy_quality',candidate,'QUALITY')
         if context.get('_image_repair'):

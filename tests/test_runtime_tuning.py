@@ -129,9 +129,11 @@ class ImageAuditTuningTests(unittest.TestCase):
         from mye_c_automation.ai_judge import JudgeClient
         from mye_c_automation.budget_manager import BudgetManager
         from model_budget_fixtures import authorize_http_fake
-        from test_v2_vision import observation
+        from test_v2_vision import observation,staged_reply
+        from PIL import Image
+        from hashlib import sha256
         with tempfile.TemporaryDirectory() as root:
-            budget=BudgetManager({'ai_requests':10})
+            budget=BudgetManager({'ai_requests':10,'full_resolution_images':2})
             try:
                 # Configure strict policy before client construction.
                 seed=JudgeClient(budget,Path(root)/'seed',config=PROFILE)
@@ -144,14 +146,16 @@ class ImageAuditTuningTests(unittest.TestCase):
                     with lock:active+=1;peak=max(peak,active)
                     time.sleep(.02)
                     with lock:active-=1
-                    return io.BytesIO(json.dumps({'choices':[{'message':{'content':json.dumps(observation(item))}}],'usage':dict(prompt_tokens=2,completion_tokens=3,total_tokens=5)}).encode())
+                    return io.BytesIO(json.dumps({'choices':[{'message':{'content':json.dumps(staged_reply(observation(item),'initial'))}}],'usage':dict(prompt_tokens=2,completion_tokens=3,total_tokens=5)}).encode())
                 def classify(n):
-                    return client.classify('image_action_decision',dict(id='A'+str(n),task_type='image_action_decision',image_type='MAIN',sha256=str(n)*64,evidence_ids=['A'+str(n)],dimensions=[800,800]),{'pid':1})
+                    photo=Path(root)/f'{n}.png'
+                    Image.new('RGB',(40,40),(n,20,20)).save(photo)
+                    return client.request_vision_phase('initial',dict(id='A'+str(n),image_type='MAIN',local=str(photo),sha256=sha256(photo.read_bytes()).hexdigest(),evidence_ids=['A'+str(n)],dimensions=[40,40]),{'pid':1})
                 with patch.dict('os.environ',{'VLM_API_KEY':'fake'}),patch('mye_c_automation.ai_judge.client._open_model_request',side_effect=send),ThreadPoolExecutor(max_workers=2) as pool:
                     results=list(pool.map(classify,(1,2)))
                 self.assertEqual(peak,1,results)
                 self.assertEqual(client.metrics['requests'],2,results)
-                self.assertTrue(all(r['status']=='VALIDATED' for r in results))
+                self.assertTrue(all(r['result']['decision']=='KEEP' for r in results))
             finally:budget.close()
 
     def test_default_configuration_uses_low_effort_and_two_images(self):

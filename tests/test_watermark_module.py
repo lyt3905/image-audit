@@ -179,7 +179,7 @@ class WatermarkModuleTests(unittest.TestCase):
             for i,(mode,extra,algorithm) in enumerate([('SMOOTH',{},'OPENCV_TELEA'),('COMPLEX',{},'LAMA_INPAINT'),('SMOOTH',dict(opacity=.4),'LAMA_INPAINT'),('SMOOTH',dict(subject_overlap=True),'LAMA_INPAINT')]):
                 r=sample(Path(d)/str(i),complexity=mode);r['watermarks'][0].update(extra);calls=[]
                 def backend(image,mask):calls.append(image.shape);image[mask>0]=255;return image
-                result=api.process_watermarks(r,Path(d)/('out'+str(i)),lama=backend)
+                result=api.process_watermarks(r,Path(d)/('out'+str(i)),lama=None if algorithm=='OPENCV_TELEA' else backend)
                 self.assertEqual(result['algorithm_used'],[algorithm]);self.assertEqual(len(calls),int(algorithm=='LAMA_INPAINT'))
                 self.assertTrue(result['regions'][0]['routing_reason'])
 

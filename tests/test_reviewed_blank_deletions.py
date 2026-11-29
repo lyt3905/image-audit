@@ -42,12 +42,12 @@ class ReviewedBlankDeletionTests(unittest.TestCase):
                 self.assertEqual(c['saves'],1);self.assertEqual(c['uploads'],0);self.assertTrue(result['verification_ok'])
                 expected=copy.deepcopy(original);expected['images']['detail'].pop(1);self.assertEqual(w.state,expected)
                 checked=verify_reviewed_snapshot(m.directory(j['job_id']),plan,w.product(1));self.assertTrue(checked['ok'])
-                self.assertTrue(checked['existing_state_findings']);self.assertFalse(checked['whole_product_verified'])
+                self.assertFalse(checked['existing_state_findings']);self.assertFalse(checked['whole_product_verified'])
 
-    def test_normal_plan_with_excess_main_images_remains_blocked(self):
+    def test_normal_plan_allows_existing_eight_main_images(self):
         with tempfile.TemporaryDirectory() as tmp:
             s=self.setup_case(tmp);plan,_=self.compile(s);plan['post_actions']={}
-            self.assertFalse(pre_apply_validate(s[7],plan)['ok'])
+            self.assertTrue(pre_apply_validate(s[7],plan)['ok'])
 
     def test_nonblank_image_cannot_enter_user_confirmed_blank_channel(self):
         with tempfile.TemporaryDirectory() as tmp:

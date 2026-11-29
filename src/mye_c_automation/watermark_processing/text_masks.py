@@ -19,6 +19,95 @@ def _box(mark):
     return [min(p[0] for p in points),min(p[1] for p in points),max(p[0] for p in points),max(p[1] for p in points)]
 
 
+def recover_text_strokes(image, instance):
+    """Recover a single coherent text line around a clipped model box."""
+    h, w = image.shape[:2]
+    x0,y0,x1,y1 = [round(v*n) for v,n in zip(instance['bbox'],(w,h,w,h))]
+    height, width = y1-y0, x1-x0
+    if height < 6 or width < 3*height or height > .12*h:
+        raise ValueError('EDGE_RECOVERY_NOT_SINGLE_LINE')
+    dx, dy = max(round(.25*width),2*height), round(.55*height)
+    left,top,right,bottom = max(0,x0-dx),max(0,y0-dy),min(w,x1+dx),min(h,y1+dy)
+    patch = image[top:bottom,left:right]
+    diameter = max(5,min(51,round(.60*height)|1))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(diameter,diameter))
+    anchor = np.s_[y0-top:y1-top,x0-left:x1-left]
+    gray = cv2.cvtColor(patch,cv2.COLOR_RGB2GRAY)
+    chroma = np.ptp(patch,axis=2)
+    bright = cv2.morphologyEx(gray,cv2.MORPH_TOPHAT,kernel)
+    neutral_bright = np.where((gray>=165)&(chroma<=35),bright,0)
+    responses = (neutral_bright,bright,cv2.morphologyEx(gray,cv2.MORPH_BLACKHAT,kernel),
+                 cv2.morphologyEx(chroma,cv2.MORPH_TOPHAT,kernel))
+    for response in responses:
+        selected = _anchored_text_line(response,anchor,(x0-left,y0-top,x1-left,y1-top))
+        if selected is None:
+            continue
+        x,y,bw,bh = cv2.boundingRect(selected.astype(np.uint8))
+        a,b,c,d = x+left,y+top,x+bw+left,y+bh+top
+        if not (a<x0 or b<y0 or c>x1 or d>y1):
+            continue
+        if (a==left and left>0 or b==top and top>0 or c==right and right<w or d==bottom and bottom<h):
+            continue
+        selected = _complete_stroke_edges(selected,response,chroma,(x,y,bw,bh))
+        mask = np.zeros((h,w),np.uint8)
+        mask[top:bottom,left:right] = selected.astype(np.uint8)*255
+        a,b,bw,bh = cv2.boundingRect(mask)
+        return mask,[x0,y0,x1,y1],[a,b,a+bw,b+bh]
+    raise ValueError('EDGE_RECOVERY_LINE_UNCERTAIN')
+
+
+def _anchored_text_line(contrast,anchor,box):
+    x0,y0,x1,y1=box
+    height,width=y1-y0,x1-x0
+    threshold = np.clip(np.percentile(contrast[anchor],90)*.38,12,42)
+    _,labels,stats,centers = cv2.connectedComponentsWithStats((contrast>=threshold).astype(np.uint8),8)
+    sizes = stats[:,2:4]
+    eligible = ((stats[:,4]>=max(4,round(.015*height**2))) &
+                (sizes[:,1]>=max(3,.20*height)) & (sizes[:,1]<=1.8*height) &
+                (sizes[:,0]<=7*height) & (abs(centers[:,1]-(y0+y1)/2)<=.66*height))
+    eligible[0] = False
+    ink = eligible[labels]
+    linked = cv2.dilate(ink.astype(np.uint8),np.ones((max(3,round(.25*height)),max(5,round(1.35*height))),np.uint8))
+    count, groups = cv2.connectedComponents(linked,8)
+    candidates = []
+    for group in range(1,count):
+        selected = ink & (groups==group)
+        ys,xs = np.where(selected)
+        if len(xs)==0:
+            continue
+        a,b,c,d = xs.min(),ys.min(),xs.max()+1,ys.max()+1
+        overlap = min(c,x1)-max(a,x0)
+        if (overlap < .61*width or d-b > 1.8*height or c-a < 3*(d-b)
+                or np.unique(labels[selected]).size < 3 or selected[anchor].sum() < .42*selected.sum()):
+            continue
+        candidates.append(selected)
+    return candidates[0] if len(candidates)==1 else None
+
+
+def _complete_stroke_edges(selected, response, chroma, box):
+    """Restore small punctuation and contrasting borders near the proven line."""
+    x,y,width,height = box
+    radius = max(2,min(32,round(.30*height)))
+    support = cv2.dilate(selected.astype(np.uint8),
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*radius+1,2*radius+1))) > 0
+    small_ink = (response>=max(12,np.percentile(response[selected],25)*.65)) & support & ~selected
+    _,labels,stats,_ = cv2.connectedComponentsWithStats(small_ink.astype(np.uint8),8)
+    small = (stats[:,4]>=2) & (stats[:,2]<=.40*height) & (stats[:,3]<=.50*height)
+    small[0]=False
+    completed = selected | small[labels]
+
+    # White letter interiors and saturated outlines can belong to the same
+    # overlay. Require a distinctly more colorful band along most of the row.
+    neighborhood = chroma[:,x:x+width]
+    outside = np.concatenate((neighborhood[:max(0,y-radius)].ravel(),
+                              neighborhood[min(len(chroma),y+height+radius):].ravel()))
+    if len(outside)>=32:
+        outline = (chroma>=max(45,np.percentile(outside,95)+20)) & support
+        if np.count_nonzero(outline[:,x:x+width].any(axis=0))>=.55*width:
+            completed |= outline
+    return completed
+
+
 def prepare_execution(image,original,policy):
     """User-approved execution policy over AI semantics; never rewrite a reply."""
     from mye_c_automation.image_repairs_v2 import mask_for
@@ -125,6 +214,37 @@ def build_instance_mask(parsed,instance,protected,policy):
             max_area=policy['max_mask_area'],dilation=policy['dilation'],geometry=geometry,
             allow_protected_overlap=policy['protection_overlap_trial'])
         return mask,geometry
+
+    def recover(base_mask=None,base_plan=None):
+        if 'bbox' not in instance:
+            return None
+        try:
+            recovered,original_box,stroke_box = recover_text_strokes(image,instance)
+            if base_mask is not None:
+                missed = cv2.countNonZero(cv2.bitwise_and(recovered,cv2.bitwise_not(base_mask)))
+                if missed < max(4,.02*cv2.countNonZero(recovered)):
+                    return None
+            padding = max(policy['dilation'],min(18,round((stroke_box[3]-stroke_box[1])*.18)))
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*padding+1,2*padding+1))
+            recovered = cv2.dilate(recovered,kernel)
+            if base_mask is not None:
+                recovered = cv2.bitwise_or(recovered,base_mask)
+            for mark in [*protected,*parsed.request['preserve_regions']]:
+                guard = np.zeros((h,w),np.uint8)
+                vertices = np.minimum(np.array(region(mark))*[w,h],[w-1,h-1]).astype(np.int32)
+                cv2.fillPoly(guard,[vertices],255)
+                if cv2.countNonZero(cv2.bitwise_and(recovered,guard)):
+                    raise ValueError('EDGE_RECOVERY_PROTECTED_OVERLAP')
+            if cv2.countNonZero(recovered)/recovered.size > policy['max_mask_area']:
+                raise ValueError('MASK_AREA')
+            x,y,bw,bh = cv2.boundingRect(recovered)
+            mark = dict(instance,bbox=[x/w,y/h,(x+bw)/w,(y+bh)/h])
+            return recovered,dict(base_plan or plan,strategy='EDGE_RECOVERED_TEXT', execution_mark=mark,
+                original_bbox_pixels=original_box, recovered_stroke_bbox_pixels=stroke_box)
+        except ValueError as exc:
+            plan['sample_failures'].append(dict(reason=str(exc)))
+            return None
+
     eligible=(policy['auto_text_masks'] and instance.get('content_type')=='TEXT'
         and instance.get('repair_mode') in {None,'REGION'})
     if eligible:
@@ -158,12 +278,16 @@ def build_instance_mask(parsed,instance,protected,policy):
                         unshared=(mask,selected)
                         plan['sample_failures'].append(dict(sample_instance_id=sample['watermark_id'],reason='GROUP_REFERENCE_NOT_SHARED'))
                         continue
-                return mask,selected
+                return recover(mask,selected) or (mask,selected)
             except ValueError as exc:
                 if str(exc) in {'PROTECTED_REGION_OVERLAP','PRINT_RESTORE_AREA','MASK_AREA'}:raise
                 plan['sample_failures'].append(dict(sample_instance_id=sample['watermark_id'],reason=str(exc)))
-        if unshared is not None:return unshared
+        if unshared is not None:
+            return recover(*unshared) or unshared
         plan['strategy']='BOUNDED_REGION_FALLBACK'
+        completed = recover()
+        if completed is not None:
+            return completed
     mask,geometry=build(instance)
     plan.update(execution_mark=deepcopy(instance),template_geometry=geometry)
     return mask,plan

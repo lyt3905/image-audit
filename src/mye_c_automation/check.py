@@ -90,7 +90,7 @@ def main(pid, quick=False, stable=6, fast=False):
 
     # ---------- B 计数 ----------
     n_main, n_detail, n_sku = len(imgs.get("main") or []), len(imgs.get("detail") or []), len(imgs.get("sku") or [])
-    add("PASS" if 1 <= n_main <= 6 else "FAIL", "B1", "main=%d（上限 6，至少 1）" % n_main)
+    add("PASS" if n_main else "FAIL", "B1", "main=%d（至少 1）" % n_main)
     add("PASS" if n_detail >= 1 else "WARN", "B2", "detail=%d" % n_detail)
     add("PASS" if n_sku >= 1 else ("FAIL" if skus else "WARN"), "B3", "images.sku=%d，skus=%d" % (n_sku, len(skus)))
 
@@ -280,7 +280,7 @@ def main(pid, quick=False, stable=6, fast=False):
 
 
 
-def verify_snapshot(product, *, before=None, allow_existing_main_excess=False, plan=None):
+def verify_snapshot(product, *, before=None, allow_existing_empty_detail=False, plan=None):
     """Pure post-save structural delivery check; no credentials or network access."""
     from mye_c_automation.final_state import validate_final_snapshot
     from mye_c_automation.plan_v2 import is_scheduled_image_plan
@@ -290,11 +290,11 @@ def verify_snapshot(product, *, before=None, allow_existing_main_excess=False, p
                 'validation':validation,'scope':'snapshot_structure; pixel evidence validated separately'}
     images = product.get('images') or {}
     checks = {'status_preserved_by_executor': True,
-              'main_count': 1 <= len(images.get('main') or []) <= 6 or allow_existing_main_excess and len(images.get('main') or [])>6,
-              'detail_present': bool(images.get('detail')) or allow_existing_main_excess and images.get('detail')==[],
+              'main_count': bool(images.get('main')),
+              'detail_present': bool(images.get('detail')) or allow_existing_empty_detail and images.get('detail')==[],
               'sku_pool_present': not product.get('skus') or bool(images.get('sku')),
               'sku_references': all((s.get('skuImageUrl') or s.get('imageUrl') or s.get('image')) in images.get('sku',[]) for s in product.get('skus') or [])}
-    validation=validate_final_snapshot(product,context={'before':product,'allow_existing_main_excess':allow_existing_main_excess})
+    validation=validate_final_snapshot(product,context={'before':product,'allow_existing_empty_detail':allow_existing_empty_detail})
     # Keep this a structural check. Only SKU reference rules use the bound
     # pre-save snapshot; unrelated write protections belong to saved-state checks.
     reference_validation=validate_final_snapshot(product,context={'before':before or {}})
@@ -328,7 +328,7 @@ def check_saved_job(directory):
             normalized['titleTranslationZh']=before.get('titleTranslationZh')
         from mye_c_automation.main_preprocessing import count_exception,verify_receipt
         if plan['precondition'].get('main_count_preflight'):verify_receipt(root,plan)
-        checks={'structure':verify_snapshot(after,before=before,allow_existing_main_excess=count_exception(before,plan),plan=plan)['ok'],
+        checks={'structure':verify_snapshot(after,before=before,allow_existing_empty_detail=count_exception(before,plan),plan=plan)['ok'],
                 'protected_fields':validate_final_snapshot(normalized,context={'before':before,'plan':plan,'saved_readback':True})['ok'],
                 'expected_state':saved_state_matches(expected,after,source=before),
                 'content':content.get('ok') is True and bool(content.get('items'))}

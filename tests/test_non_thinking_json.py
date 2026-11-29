@@ -27,7 +27,7 @@ class NonThinkingTests(unittest.TestCase):
 
     def test_wire_turns_thinking_off_and_retains_json_mode(self):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{'VLM_API_KEY':'fake-key'}):
-            budget=BudgetManager(dict(ai_requests=1))
+            budget=BudgetManager(dict(ai_requests=1,full_resolution_images=1))
             try:
                 client=JudgeClient(budget,Path(d)/'cache',config=dict(PROFILE,reasoning_effort='none'))
                 class Reply:
@@ -44,7 +44,7 @@ class NonThinkingTests(unittest.TestCase):
 
     def test_old_low_mode_wire_does_not_acquire_disabled_flag(self):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{'VLM_API_KEY':'fake-key'}):
-            budget=BudgetManager(dict(ai_requests=1))
+            budget=BudgetManager(dict(ai_requests=1,full_resolution_images=1))
             try:
                 client=JudgeClient(budget,Path(d)/'cache',config=dict(PROFILE,reasoning_effort='low'))
                 class Reply:

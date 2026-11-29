@@ -38,64 +38,66 @@ class GlobalWatermarkTests(unittest.TestCase):
 
     def test_native_global_pipeline_one_review_and_one_bounded_residual_review(self):
         import json
+        from PIL import ImageDraw
         from unittest.mock import patch
-        from mye_c_automation.ai_judge.client import JudgeClient
+        from mye_c_automation.global_styles import digest, job_policy
         from test_v2_workflow import V2WorkflowTests
-        classify=JudgeClient.classify
         for supplement in (False,True,'remain'):
             with self.subTest(supplement=supplement),tempfile.TemporaryDirectory() as directory:
-                root=Path(directory);image,value,_=global_observation()
-                image[195:205,270:290]=(200,0,0)
-                source=root/'source.png';Image.fromarray(image).save(source)
-                model=root/'fake.pt';model.write_bytes(b'explicit fake weights')
-                qualities=[];backend_inputs=[]
-                def backend(pixels,mask):backend_inputs.append(pixels.copy());pixels[mask>0]=0;return pixels
-                def transform(row,item):
-                    if row['decision']=='REMOVE_TEXT':row['watermarks']=copy.deepcopy(value['watermarks'])
-                    return row
-                def wrapped(client,task,item,context,**kwargs):
-                    if task!='image_quality_v2':return classify(client,task,item,context,**kwargs)
-                    qualities.append(item['sha256']);transport=client.transport
-                    def respond(model,evidence,ctx):
-                        flags={k:True for k in ('identity_preserved','packaging_preserved','protected_print_preserved','overlay_removed')}
-                        row=dict(task_type=task,item_id=evidence['id'],confidence=.1,abstain=False,decision='MATCH',evidence_ids=evidence['evidence_ids'],checks=flags)
-                        if supplement and (len(qualities)==1 or supplement=='remain'):
-                            flags['overlay_removed']=False;row['decision']='MISMATCH'
-                            row['residual_watermarks']=[dict(kind='STORE_WATERMARK',action='REMOVE_TEXT',bbox=[.82,.79,.94,.89],
-                                confidence=.1,preserve_overlap_risk='LOW',repair_mode='REGION')]
-                        return dict(choices=[dict(message=dict(content=json.dumps(row)))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
-                    client.transport=respond
-                    try:return classify(client,task,item,context,**kwargs)
-                    finally:client.transport=transport
-                with patch.object(JudgeClient,'classify',wrapped),patch('mye_c_automation.image_repairs_v2.lama_torchscript',return_value=backend):
-                    result=V2WorkflowTests().scenario(root,['REMOVE_TEXT','KEEP'],asset_images={0:source},
-                        observation_transform=transform,image_options={'lama_model_path':str(model)})
-                self.assertEqual(len(qualities),2 if supplement else 1)
-                self.assertEqual(len(backend_inputs),2 if supplement else 1)
-                self.assertTrue(all(np.array_equal(v,backend_inputs[0]) for v in backend_inputs))
-                self.assertEqual(result['calls'].count('image_action_decision'),2)
+                root=Path(directory)
+                source=root/'source.png'
+                photo=Image.new('RGB',(320,240),'white')
+                draw=ImageDraw.Draw(photo)
+                draw.rectangle((120,90,200,165),fill='navy')
+                boxes=[]
+                for x in (20,190):
+                    draw.text((x,30),'STORE',fill='red')
+                    boxes.append([x/320,27/240,(x+37)/320,44/240])
+                photo.save(source)
+                sha=digest(source)
+                rules=job_policy([dict(source=sha,stamp=sha,style='dp-red',status='active',source_only=True,
+                                       source_store='aliexpress dp robot store',bbox=box) for box in boxes])
+                batches=[]
+                def read(crops):
+                    batches.append(list(crops))
+                    if supplement=='remain':return ['READABLE']*len(crops)
+                    if supplement and len(batches)==1:return ['UNREADABLE','READABLE']
+                    return ['UNREADABLE']*len(crops)
+                def owner(product,assets,urls):
+                    product['sourceShopName']='AliExpress DP ROBOT Store'
+                with patch('mye_c_automation.global_styles.job_policy',return_value=rules):
+                    case=V2WorkflowTests().scenario(root,['KEEP','KEEP'],asset_images={0:source},current_style_policy=True,
+                                                    product_transform=owner,blind_statuses=read)
+                self.assertEqual(batches[0],['CROP_1','CROP_2'])
+                self.assertEqual([len(b) for b in batches[1:]],[] if not supplement else [2 if supplement=='remain' else 1])
+                self.assertEqual(case['calls'].count('vision_initial'),2)
+                self.assertNotIn('vision_planning',case['calls'])
+                report=json.loads((case['root']/'v2_quality.json').read_bytes())['watermark_results'][sha]
+                self.assertEqual(case['writer'].uploads,int(supplement!='remain'))
                 if supplement=='remain':
-                    self.assertEqual(result['writer'].uploads,0)
-                    self.assertEqual(result['product']['images']['main'],result['original']['images']['main'])
+                    self.assertEqual(report['status'],'MATCHED_NOT_REMOVED')
+                    self.assertEqual(case['product']['images']['main'],case['original']['images']['main'])
                 else:
-                    self.assertEqual(result['writer'].uploads,1);self.assertEqual(result['writer'].saves,1)
-                    self.assertTrue(result['result']['content_validation']['ok'])
+                    self.assertEqual(report['status'],'REMOVED')
+                    self.assertEqual(case['writer'].saves,1)
+                    self.assertTrue(case['result']['content_validation']['ok'])
 
     def test_validated_model_cache_rebinds_new_job_ids_without_new_request(self):
         import json,hashlib
         from mye_c_automation.ai_judge.client import JudgeClient
         from mye_c_automation.ai_judge.image_action_decision import decide
         from mye_c_automation.budget_manager import BudgetManager
-        from test_v2_vision import observation
+        from test_staged_vision import initial
         calls=[]
         def transport(model,item,context):
             calls.append(True)
-            return dict(choices=[dict(message=dict(content=json.dumps(observation(item))))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
+            return dict(choices=[dict(message=dict(content=json.dumps(initial())))],usage=dict(prompt_tokens=1,completion_tokens=1,total_tokens=2))
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);source=root/'source.png';Image.fromarray(fixture()[0]).save(source)
             digest=hashlib.sha256(source.read_bytes()).hexdigest()
             for label in ('old','new'):
                 budget=BudgetManager(dict(ai_requests=2,full_resolution_images=2))
+                budget.configure_model_budget(dict(mode='RECORD_ONLY',usage_source='FAKE_TRANSPORT'),label)
                 try:
                     client=JudgeClient(budget,root/'cache',transport=transport,models=('deepseek-v4.1-flash',),retries=0)
                     item=dict(id=label,task_type='image_action_decision',local=str(source),sha256=digest,image_type='MAIN',evidence_ids=[label])
@@ -184,3 +186,68 @@ class GlobalWatermarkTests(unittest.TestCase):
         validate_result(changed,'image_quality_v2','Q')
         changed['checks']=dict(row['checks'],overlay_removed=True)
         with self.assertRaises(ValueError):validate_result(changed,'image_quality_v2','Q')
+
+class OfficialOverlayRegressionTests(unittest.TestCase):
+    def test_saved_keep_is_frozen_and_only_resolves_covered_detection(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+        from PIL import Image, ImageDraw
+        from mye_c_automation import global_styles, watermark_library
+        from mye_c_automation.ai_judge.staged_vision import prepare_watermark_decisions
+
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/'image.png'
+            photo=Image.new('RGB',(120,100),'white')
+            ImageDraw.Draw(photo).rectangle((37,34,49,49),fill='black')
+            photo.save(source)
+            box=[.25,.3,.5,.6]
+            sample=watermark_library.add_sample(root,'official-mark',source,box,content_type='LOGO')
+            watermark_library.approve(root,'official-mark','KEEP',reviewer='human',sample_sha256=sample['sample_sha256'])
+            rules=global_styles.frozen(root)
+            digest=sample['source_sha256']
+            inventory={'contents':{digest:{'file':str(source)}}}
+            mark=dict(bbox=box,content_type='TEXT_AND_GRAPHIC')
+            new_mark=dict(bbox=[.6,.65,.9,.8],content_type='TEXT')
+            def run(status, regions):
+                results={digest:dict(decision='KEEP',observation={'overlay_scan':dict(status=status,regions=regions)})}
+                with patch('mye_c_automation.global_styles.matches',return_value=[]):
+                    entries,_=prepare_watermark_decisions(root,inventory,results,None,{},global_rules=rules,
+                         confirmed_only=True,whole_image_overlay_scan=True)
+                    return entries[digest]
+            covered=run('PRESENT',[mark])
+            self.assertEqual(covered['decision'],'KEEP')
+            self.assertEqual(len(covered['protected_matches']),1)
+            self.assertFalse(covered['overlay_review_reason'])
+            self.assertFalse(covered['regional_decisions'])
+            self.assertEqual(run('PRESENT',[mark,new_mark])['regional_decisions'][0]['bbox'],new_mark['bbox'])
+            self.assertEqual(run('UNCERTAIN',[])['overlay_review_reason'],'OVERLAY_DETECTION_UNCERTAIN')
+
+class GlobalReuseTests(unittest.TestCase):
+    def test_confirmed_visual_rule_matches_without_matching_source_store(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import cv2
+        import numpy as np
+        from PIL import Image
+        from mye_c_automation import global_styles as styles
+
+        with TemporaryDirectory() as tmp:
+            original=Path(tmp)/'original.png'
+            new=Path(tmp)/'new.png'
+            source=np.full((160,320,3),245,np.uint8)
+            cv2.putText(source,'BOOK SHOP',(88,140),cv2.FONT_HERSHEY_SIMPLEX, .70,(35,80,163),2)
+            Image.fromarray(source).save(original)
+            copied=source.copy()
+            copied[:80,:120]=(210,160,45)
+            Image.fromarray(copied).save(new)
+            rule=dict(source=styles.digest(original),path=str(original),bbox=[.25,.70,.75,.94],stamp='human-reviewed',
+                      status='active',style='sample',source_store='supplier A',source_only=False,reusable_sample=True,
+                      approval_version='approved',repair_protocol=styles.BLIND_PROTOCOL,global_reuse=True)
+            for shop in ('supplier A','supplier B',''):
+                self.assertTrue(styles.matches(new,[rule],source_store=shop))
+            unrelated=Path(tmp)/'unrelated.png'
+            Image.fromarray(np.full_like(copied,245)).save(unrelated)
+            self.assertFalse(styles.matches(unrelated,[rule],source_store='supplier B'))
+            self.assertFalse(styles.matches(new,[dict(rule,source_only=True)],source_store='supplier B'))

@@ -232,11 +232,55 @@ class JudgeClient:
         from .staged_vision import phase_prompt,validate_phase,fingerprint
         from .structured_output import chat_text,retry_allowed,failure_code
         from mye_c_automation.model_config import review_models
-        model=review_models(self.models)[0];prompt=phase_prompt(phase)
+        model=review_models(self.models)[0]
+        whole_image_overlay_scan=item.get('whole_image_overlay_scan',False)
+        prompt=phase_prompt(phase,confirmed_only=item.get('confirmed_style_review',False),
+                            whole_image_overlay_scan=whole_image_overlay_scan)
         payload=safe_payload(item,context)
-        if phase=='planning':payload['initial_observation']=context['_initial_observation']
+        if phase=='initial':
+            # bind_initial attaches the job-local IDs after a validated read.
+            # The visual wire and its cache key use the stable source role.
+            visual_item=payload['item']
+            for field in ('id','item_id','image_id'):
+                if field in visual_item:
+                    visual_item[field]='SOURCE'
+            if 'evidence_ids' in visual_item:
+                visual_item['evidence_ids']=['SOURCE' if value==item['id'] else value
+                                             for value in visual_item['evidence_ids']]
+        if phase=='blind_read':
+            # The gateway receives only the candidate and anonymous candidate crops.
+            # Keep pid in the local budget ledger, never in the visual prompt.
+            labels=[image['image_id'] for image in item.get('extra_images',[])]
+            if not 1<=len(labels)<=4 or labels!=[f'CROP_{i}' for i in range(1,len(labels)+1)]:
+                raise ValueError('BLIND_READ_CANDIDATE_CROPS_REQUIRED')
+            payload={'context':{},'crop_count':len(labels)}
+            if 'reading_targets' in item:
+                from mye_c_automation.global_styles import READING_TARGETS
+                targets=item['reading_targets']
+                if not isinstance(targets,list) or len(targets)!=len(labels) or any(t not in READING_TARGETS for t in targets):
+                    raise ValueError('INVALID_BLIND_TARGETS')
+                payload['reading_targets']=targets
+                if 'red_text' in targets:
+                    prompt += ('\nFor red_text, read the added red seller lettering and any legible faded '
+                               'traces of its letter shapes. Separate a crossing white photographer credit '
+                               'from the seller lettering. If their identity cannot be distinguished, '
+                               'return UNCERTAIN.')
+        if phase=='quality' and item.get('blind_read_verified'):
+            prompt += ('\nAn independent candidate-only reading cleared the supplied target positions. '
+                       'Assess preservation against SOURCE. For the targets, accept unidentifiable traces; '
+                       'do not reconstruct text from SOURCE or the target IDs. Still report independently '
+                       'readable overlays elsewhere and any damage to the product.')
+            if item.get('badge_text_only'):
+                prompt += ('\nFor a TEXT target printed on a coloured corner badge, assess whether '
+                           'the seller lettering or its recognizable letter shapes survive. A blank '
+                           'patch of background colour alone is compatible with successful text removal. '
+                           'Report any distinct identifiable graphic or other overlay in the whole-image scan.')
+        if phase=='planning':
+            payload['initial_observation']=context['_initial_observation']
+            if context.get('_approved_watermark_matches'):
+                payload['approved_watermark_matches']=context['_approved_watermark_matches']
         images=[];parts=[]
-        for label,path in [('SOURCE' if phase!='quality' else 'CANDIDATE',item['local'])]+[(r['image_id'],r['path']) for r in item.get('extra_images',[])]:
+        for label,path in [('CANDIDATE' if phase in ('quality','blind_read') else 'SOURCE',item['local'])]+[(r['image_id'],r['path']) for r in item.get('extra_images',[])]:
             sent,meta=prepare_image(path);images.append(meta['original_sha256'])
             if path==item['local'] and meta['original_sha256']!=item['sha256']:raise ValueError('STAGED_SOURCE_CHANGED')
             if path!=item['local'] and any(r['path']==path and r['sha256']!=meta['original_sha256'] for r in item.get('extra_images',[])):raise ValueError('STAGED_COMPARISON_CHANGED')
@@ -245,7 +289,8 @@ class JudgeClient:
         key=fingerprint(dict(protocol='staged-v1',phase=phase,prompt=prompt,payload=payload,images=images,model=model,config=self.config_sha256,
             max_tokens=self.max_output_tokens,reasoning_effort=self.reasoning_effort))
         try:
-            cached=self.result_cache.get(key);validate_phase(phase,cached['result'])
+            cached=self.result_cache.get(key)
+            validate_phase(phase,cached['result'],whole_image_overlay_scan=whole_image_overlay_scan)
             with self._metrics_lock:self.metrics['cache_hits']+=1
             return cached
         except (OSError,KeyError,ValueError,TypeError):pass
@@ -259,6 +304,8 @@ class JudgeClient:
             if self.reasoning_effort is not None:body['reasoning_effort']=self.reasoning_effort
             if self.reasoning_effort=='none':body['thinking']={'type':'disabled'}
             spec=dict(id=item['id'],task_type='vision_'+phase,sha256=item['sha256'],messages=body['messages'],prompt_sha256=hashlib.sha256(text.encode()).hexdigest())
+            if whole_image_overlay_scan:
+                spec['whole_image_overlay_scan']=True
             def send():
                 if self.transport!=self._request:return self.transport(model,spec,payload['context'])
                 key_value=os.environ.get('VLM_API_KEY')
@@ -267,10 +314,13 @@ class JudgeClient:
                 with _open_model_request(request,timeout=self.timeout) as response:return json.load(response)
             parsed=None
             try:
-                with self.semaphore:raw=self._invoke_adapter(model,spec,payload['context'],send,task='vision_'+phase,schema='image-review.staged-v1/'+phase,images=images,attempt=attempt+1)
-                parsed=parse_json_content(chat_text(raw));validate_phase(phase,parsed)
+                ledger_context={'pid':context.get('pid')} if phase=='blind_read' else payload['context']
+                with self.semaphore:raw=self._invoke_adapter(model,spec,ledger_context,send,task='vision_'+phase,schema='image-review.staged-v1/'+phase,images=images,attempt=attempt+1)
+                parsed=parse_json_content(chat_text(raw))
+                validate_phase(phase,parsed,whole_image_overlay_scan=whole_image_overlay_scan)
                 value=dict(phase=phase,result=parsed,raw_response=raw,prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),source_sha256=item['sha256'],payload_sha256=fingerprint(payload))
-                self.result_cache.put(key,value,lambda v:validate_phase(phase,v['result']));return value
+                self.result_cache.put(key,value,lambda v:validate_phase(phase,v['result'],
+                    whole_image_overlay_scan=whole_image_overlay_scan));return value
             except (ValueError,OSError,KeyError,TypeError) as exc:
                 code=failure_code(exc)
                 geometry_retry=(phase=='planning' and str(exc) in {

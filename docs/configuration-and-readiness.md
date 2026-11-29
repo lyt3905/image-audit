@@ -52,6 +52,14 @@ $env:VLM_API_KEY = '你的网关密钥'
 
 命令成功通常退出 0；缺少配置或参数/文件错误退出 2。Fake、workflow 的业务结果必须另看 JSON 中的状态；不能只凭退出码 0 认定整件商品完成。真实验证步骤和授权边界见 `real-validation-proposal.md`。
 
+## 历史候选图复审
+
+```powershell
+.\run.cmd review-candidates --manifest .\path\to\manifest.csv --output .\reports\historical-review --config-dir .\local
+```
+
+清单每行包含 `source`、`candidate`、`mask` 的 SHA-256，以及绑定这三个文件的 `receipt` 路径。命令先核对整批图像、回执和模型配置指纹。可加 `--verify-only` 运行本地校验。正式审核对比原图和候选，另外扫描整张候选上的水印。命令输出 `reviewed`、`deepseek_pass`、`passed`、`unreviewed` 和 `request_attempts`。`passed` 同时要求模型和本地校验通过。模型连接失败或部分缺少结论时退出 3。同一输出目录会保留已完成的逐图结果，重跑时继续待审项。
+
 
 ## 本机密钥文件
 

@@ -1,0 +1,1262 @@
+{
+  "say-hi-upper": {
+    "style": "say-upper",
+    "label": "Say Hi",
+    "bbox": [
+      0.03819444444444445,
+      0.1909722222222222,
+      0.28194444444444444,
+      0.2881944444444444
+    ],
+    "sample_sha256": "23ad35e57dcdb80f2e7910d3ce8444d73e6af67946c873dce416c24f2c099452",
+    "source_sha256": "75788b8fe40d3033b02fdfb1feae955bee4742c312e220dc2542ca56752e5720"
+  },
+  "found-bc0a570a727bb1b8db34": {
+    "style": "say-upper",
+    "label": "Say Hi",
+    "bbox": [
+      0.03611111111111111,
+      0.1875,
+      0.2861111111111111,
+      0.2881944444444444
+    ],
+    "sample_sha256": "e893265832a7bfcce5e630574bdf48d9545fe95710f105cdc39e91762e4e5510",
+    "source_sha256": "5d29cbece74f8c2f7a2d73aa8a5aa5ee40903ae0e917c4456865ab6f8afa4302"
+  },
+  "recrop-c967933cc23e46e78dc590f1e0ec2327": {
+    "style": "say-upper",
+    "label": "Say Hi",
+    "bbox": [
+      0.03888888888888889,
+      0.19166666666666668,
+      0.2826388888888889,
+      0.28680555555555554
+    ],
+    "sample_sha256": "c674bcbd1f9e2b10d392491d94ff23ac536d594bad94ba4d6b97bbd2b9df12de",
+    "source_sha256": "e33fe54c5409f171c6f65616f0a6380b0db885a560b5eb77affaef41525385b2"
+  },
+  "recrop-b0962432a33042a9baa2230c66d69d45": {
+    "style": "say-upper",
+    "label": "Say Hi",
+    "bbox": [
+      0.0375,
+      0.19166666666666668,
+      0.28055555555555556,
+      0.2881944444444444
+    ],
+    "sample_sha256": "f9782f87da5f3e8aa998c74e23be39ad87f0c145e513beb0306619c3ebc9066a",
+    "source_sha256": "1e5f6e2642292d259ef8e2f7cc1d5bc182c9de39bffe3e883c89952879cfacbf"
+  },
+  "dp-robot-bottom": {
+    "style": "dp-white",
+    "label": "AliExpress DP ROBOT Store",
+    "bbox": [
+      0.34306060606060607,
+      0.9822121212121212,
+      0.618939393939394,
+      1
+    ],
+    "sample_sha256": "b9d887b12f219c4f34f11ae9f60f81cca3778264bf1d88580e777c8034aa0eb4",
+    "source_sha256": "a073a08e7c866a2ad66d974c722cb6600eb2542b508b8ebab940c81344fc0dd8"
+  },
+  "found-eb80666f38f76ec85530": {
+    "style": "dp-white",
+    "label": "AliExpress DP ROBOT Store",
+    "bbox": [
+      0.346,
+      0.9713333333333334,
+      0.6373333333333333,
+      0.9966666666666667
+    ],
+    "sample_sha256": "d16197cd3eb848baf888eba09cf164faa4e200f74381e9c2da01154f3a753ada",
+    "source_sha256": "cfb8276071b67fd393932f008f2065c453439395cedb31fe9f41697dde10392f"
+  },
+  "found-c5a3bcee0a56a84c4207": {
+    "style": "dp-white",
+    "label": "AliExpress DP ROBOT Store",
+    "bbox": [
+      0.2370684992068659,
+      0.9661613343253969,
+      0.6676693870907738,
+      0.9991028800843254
+    ],
+    "sample_sha256": "a503c14c9727aebc4293ba2b7feb8370910c2b4de7e0e1eedea85bc1abf295db",
+    "source_sha256": "d134662449ba60e4be2631b9014df20dcbbc7701ff99899f6897a20f3a6f6ecd"
+  },
+  "found-da6548e661f76a994026": {
+    "style": "dp-red",
+    "label": "AliExpress DP ROBOT Store",
+    "bbox": [
+      0.30733333333333335,
+      0.9608585858585859,
+      0.6826666666666666,
+      0.9981060606060606
+    ],
+    "sample_sha256": "330e66ab593e8142524ec92bfaac9ec9ebb1d5483c2c9e2aa9b96ecbe9beffbf",
+    "source_sha256": "988d0457f9361794fd30138b088fc0df9d619d4b789bb2199ea49a4ba415a363"
+  },
+  "found-3d90f08c4810666b7e71": {
+    "style": "mr-pink",
+    "label": "Mr. Li&#39;s Studio Store",
+    "bbox": [
+      0.32388636363636364,
+      0.002840909090909091,
+      0.6822954545454546,
+      0.03643181818181818
+    ],
+    "sample_sha256": "4e777530ced6b757aa65de1757dd6d7f4b5633a57c94b77d9bf4b6c8843fbba0",
+    "source_sha256": "1465a2e0afa937ae48333b13ed50c17b1589ea62f321a6bb4ce8a245ea365594"
+  },
+  "recrop-mr-li-full": {
+    "style": "mr-pink",
+    "label": "Mr. Li&#39;s Studio Store",
+    "bbox": [
+      0.3238636363636364,
+      0.002840909090909091,
+      0.6822727272727274,
+      0.036704545454545455
+    ],
+    "sample_sha256": "adec65e83356a210b6ef80922d46f3cac915986f66e5b4bd083e9d867075a808",
+    "source_sha256": "1465a2e0afa937ae48333b13ed50c17b1589ea62f321a6bb4ce8a245ea365594"
+  },
+  "found-74135bdb1a1b941535c1": {
+    "style": "222-purple",
+    "label": "222Toy",
+    "bbox": [
+      0.68125,
+      0.90625,
+      0.9725,
+      0.97375
+    ],
+    "sample_sha256": "41f4b6b316ab39d233c3732833827a46d99c8cef96b90e24700420c120ec90af",
+    "source_sha256": "5b82edb781ec0060c7276e909de6f1b7d1a83c801a552baabf140b5fbfea50e7"
+  },
+  "recrop-3f5033cf0125443a90a005b57a702420": {
+    "style": "222-purple",
+    "label": "222Toy",
+    "bbox": [
+      0.68,
+      0.9075,
+      0.97125,
+      0.975
+    ],
+    "sample_sha256": "8c573e2454029e550cf74305b7e1630d107009c102bc1d24494bf55f922a613b",
+    "source_sha256": "2f67299a4436b0fc347148d73d81c3d3d2c87d90fc71b00afbb7a71a1e287fe0"
+  },
+  "found-5558179dc88c5c7e7fe7": {
+    "style": "in-stock-diagonal",
+    "label": "IN STOCK",
+    "bbox": [
+      0.7675,
+      0,
+      1,
+      0.2325
+    ],
+    "sample_sha256": "ffafc2b8d958a40aae91740067ddfe6e7e3054c4da927cd5029b50e5255fe73c",
+    "source_sha256": "5e9545783303c5285a980beb76b682c8bfbe2f382d5f242b6f887c19e7dbe246"
+  },
+  "found-5dc5ce36beb83093fca5": {
+    "style": "in-stock-diagonal",
+    "label": "IN STOCK",
+    "bbox": [
+      0.77,
+      0,
+      1,
+      0.23
+    ],
+    "sample_sha256": "67e25392bb742d20ab5dd93a55aafe54b5794beeb0c305fbb27062b289532d8f",
+    "source_sha256": "d8d0b8cd58171aad598f8df3be7f9c88cc8cf54015f60387755f2c94da9f39c3"
+  },
+  "found-9ca087d0a82a05de356d": {
+    "style": "in-stock-diagonal",
+    "label": "IN STOCK",
+    "bbox": [
+      0.76875,
+      0,
+      1,
+      0.235
+    ],
+    "sample_sha256": "7aff27178de078c5277eba84700f354a48992fef590322fa52317c97c72ee504",
+    "source_sha256": "45b2fd5f3ade433d5048926caa8fda440977a99fd616b45dc11d62423acc82c0"
+  },
+  "found-b09dbdb9939866c68970": {
+    "style": "in-stock-diagonal",
+    "label": "IN STOCK",
+    "bbox": [
+      0.76875,
+      0,
+      1,
+      0.2375
+    ],
+    "sample_sha256": "fc0a18f0f915fbb211c0ca7783a07b39bf00ecaca952d35ad654bb85efeec9be",
+    "source_sha256": "2a479eb678523825bb9bb8837fa5431f9dc2ab759f911204708f4c083bde883c"
+  },
+  "found-4bafb325203d87d57d7b": {
+    "style": "in-stock-diagonal",
+    "label": "IN STOCK",
+    "bbox": [
+      0.76875,
+      0,
+      1,
+      0.235
+    ],
+    "sample_sha256": "9265f19a161d8d4c65f060861bd3ebfb743b2216a54766079bff6bce0208472e",
+    "source_sha256": "322e02ac596ec119b1c50b23cf77952965105e7d382915ad3cacdd350e584ece"
+  },
+  "found-52b339556dc6340f0f00": {
+    "style": "green-stock",
+    "label": "in stock",
+    "bbox": [
+      0.131,
+      0.053,
+      0.216,
+      0.074
+    ],
+    "sample_sha256": "2e53a6f227fef04635c384fa3160d2345dbfa2badc161f205590ef589c3001be",
+    "source_sha256": "5cbb78481bd6ca3d4ba4a1ea70d57fe6b9cfff476365117ae8adfdeb06b4dc7b"
+  },
+  "found-e1297a15149dc8589a7a": {
+    "style": "green-stock",
+    "label": "in stock",
+    "bbox": [
+      0.661,
+      0.093,
+      0.764,
+      0.119
+    ],
+    "sample_sha256": "cc5aac93ff85d1f1895e1cc88ad3f6d49282b008c0bc173e3606a1a0e2273222",
+    "source_sha256": "0477f32b50ccd6171aa7b9bc8eaf76c2fc067c6f2f90e5a25c4faff3ecec236e"
+  },
+  "found-23f57fc607d319c720d1": {
+    "style": "official",
+    "label": "Official Genuine",
+    "bbox": [
+      0.001,
+      0.977,
+      0.123,
+      0.995
+    ],
+    "sample_sha256": "deb7b4b03eef0fc09d0f7448509addba5a4da85dae8e0e42d7fc006622bc7620",
+    "source_sha256": "5cbb78481bd6ca3d4ba4a1ea70d57fe6b9cfff476365117ae8adfdeb06b4dc7b"
+  },
+  "found-927acbcafdbf7353e950": {
+    "style": "official",
+    "label": "Official Genuine",
+    "bbox": [
+      0.002,
+      0.973,
+      0.128,
+      0.995
+    ],
+    "sample_sha256": "b7b532bd175cfb023e612f06692ae95e75c355ad74772baf594a3a87245114f4",
+    "source_sha256": "0477f32b50ccd6171aa7b9bc8eaf76c2fc067c6f2f90e5a25c4faff3ecec236e"
+  },
+  "found-876013c1c79f3d7c2e5e": {
+    "style": "blue-stock",
+    "label": "In stock",
+    "bbox": [
+      0.02,
+      0.87,
+      0.4,
+      0.96875
+    ],
+    "sample_sha256": "cbf7fd57d3f901ee458cfa3ada4a7ea1b3341385e9b2ba2b6af5e2d0846974b5",
+    "source_sha256": "33446aa6a4d48968e2ea684ca785db395558eb3b389b3f07a00b792fe11256e4"
+  },
+  "found-4ab131b08c5888418e61": {
+    "style": "blue-stock",
+    "label": "In stock",
+    "bbox": [
+      0.00875,
+      0.86125,
+      0.40875,
+      0.975
+    ],
+    "sample_sha256": "198c5a32ed0556e991d16b77abf12c27edacac58461cfb4a6c4565f51b1f78b4",
+    "source_sha256": "6f7181d0b66d23c29f24216d5f7365155543478ad4970b16e3cbc842830c7844"
+  },
+  "found-782507bb65cc22fca871": {
+    "style": "red-id",
+    "label": "ID: 2683897048",
+    "bbox": [
+      0.35073181818181814,
+      0.0028227272727272728,
+      0.6144681818181819,
+      0.028595454545454545
+    ],
+    "sample_sha256": "32adbb7e7b992fa4cb4ec0844357c40c36eb2de1316695f7c3b5bca2d8daf9d4",
+    "source_sha256": "22e33f5cf037d309443c13301065269cc504731ffac362068788b8a10a6b4dc5"
+  },
+  "found-be6c25a2bd004597813b": {
+    "style": "red-id",
+    "label": "ID: 2683897048",
+    "bbox": [
+      0.35025,
+      0.0016590909090909089,
+      0.6160227272727272,
+      0.029613636363636363
+    ],
+    "sample_sha256": "60e740ebcddb54706df9d35bcbdbb51f30e55f730896fe79abb168d69fee8e19",
+    "source_sha256": "7c4917748a936e79f82c7c2873c549b0b0ab75619ef723b2bdf700aaaec4895a"
+  },
+  "found-0b5f86479f0b2105886f": {
+    "style": "red-id",
+    "label": "ID: 2683897048",
+    "bbox": [
+      0.3491445454545455,
+      0.002014545454545455,
+      0.6138963636363637,
+      0.028454545454545458
+    ],
+    "sample_sha256": "275091110414affa3faf9ba30f6dc4befd3d124758ec3fc7d1c240e23fecb210",
+    "source_sha256": "51422d07032770c3f6b39aadb716179d68c025cda025e0ef18c9ff0b0a02e69b"
+  },
+  "found-ad09dd7f7d7c3e719dd1": {
+    "style": "mitu-black",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7898636363636358,
+      0.9299863636363636,
+      0.9832727272727263,
+      0.9882318181818179
+    ],
+    "sample_sha256": "c49da2e01a2502d44aa5d5d7f8fd7399f32802be1f3775f6d6cfa957403551ef",
+    "source_sha256": "03c65277ce39919dddf00825e434cc3790c6c7fc6db139d27610afbb64d47c6f"
+  },
+  "found-6736173a459f191fa2cf": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7855863636363634,
+      0.9221318181818181,
+      0.9854318181818177,
+      0.9923772727272726
+    ],
+    "sample_sha256": "d6b0eec24a1fa63364d414f74cb57a46fbcc3c9ceee15370149a2f78c2436ee7",
+    "source_sha256": "b258545f6fa61a0b3c3d83f9e9de7cd1aca3200efd841e83432015290374d413"
+  },
+  "found-dc2dddc4f65ba5808c38": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7671318181818179,
+      0.9131590909090908,
+      0.9647227272727263,
+      0.9820954545454542
+    ],
+    "sample_sha256": "a3477a88e73d27cd77a842ae39192a6954ada445e34935a2e4d28b8be05d7cbc",
+    "source_sha256": "4acf1f4981c371c7ed492745f32ffbad5dae1d99feed768c46816a6c4b6977b8"
+  },
+  "found-4286203cd66dc8742f8b": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7667499999999999,
+      0.91325,
+      0.96625,
+      0.98375
+    ],
+    "sample_sha256": "f454ec7235ebaa1828f76fb2a55048a0d982898c0b03b02e0c5ed3b3fe7b4c4f",
+    "source_sha256": "c10e126a3bc91fcf907dfec578cdb86e6dc9b7c15df019c6506da9ac620ea939"
+  },
+  "found-5efe52498118b53a75c0": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7692499999999999,
+      0.9172999999999999,
+      0.9625499999999997,
+      0.981
+    ],
+    "sample_sha256": "188f58c82cc5fbcc8e03da1f4ca09cf2a2460496f061acffac87b02bcf04b8e7",
+    "source_sha256": "e9c8524773f13652d739029e847f0273310203b12a249ad48570e465a2902abe"
+  },
+  "found-b47a35d0264a9bd42294": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.766418181818182,
+      0.9137318181818181,
+      0.9646272727272729,
+      0.9824136363636364
+    ],
+    "sample_sha256": "bf2ab4169f7cac5ab27763de081e333d42a1d416acab338f7e9d92a4c16ffdee",
+    "source_sha256": "382bf25a50715fafbc577b2a102836e4ae68aded4d167bcae32da3e18497e1fa"
+  },
+  "found-eb8719afaab7c6ea774a": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7667499999999999,
+      0.91425,
+      0.9642499999999999,
+      0.98175
+    ],
+    "sample_sha256": "e6fdbddfb83fab0f7533312dda9f5044676b75613aef8729190b4657f488a7f3",
+    "source_sha256": "91519d4043cae21355a2cd5cfabeb811e49a5ccdec05628f9c932ac97529a6ae"
+  },
+  "found-6b040588d3e6cf434f18": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7653681818181818,
+      0.9130454545454545,
+      0.9659772727272725,
+      0.9836181818181818
+    ],
+    "sample_sha256": "334f280a73c1f2c5936bbc9789c3755debe79445a7bb763491b221c9db6bea2b",
+    "source_sha256": "62ae2efa27507d3d2c846f8cb63edea6af9ff52d5e1f942ab273ad0fad1a10a8"
+  },
+  "found-4198c0e1006eb8be2004": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7672363636363635,
+      0.9143090909090908,
+      0.9653909090909087,
+      0.9826454545454544
+    ],
+    "sample_sha256": "e002b710a4ac7b92b6e36b744a95a5bd28d610caa61f84861872c8151ea1228f",
+    "source_sha256": "5f8d2c78c967eb952e8781178b50a415b925fea77990b75df43530a8b2d8dbb8"
+  },
+  "found-ba4e6bf2d288e7630403": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.767,
+      0.915,
+      0.9645,
+      0.9815
+    ],
+    "sample_sha256": "88b22204f8b65e7fe0f5f2f0e3c8729215d52071c1297329bad88e2e8a31a981",
+    "source_sha256": "570be4df347a5ecfd806e8bcfc951973c2493afda402b333b020da478bb38c21"
+  },
+  "recrop-red-rabbit-full": {
+    "style": "mitu-white",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7680681818181818,
+      0.9168636363636363,
+      0.9632045454545454,
+      0.9808181818181818
+    ],
+    "sample_sha256": "c64c8b7991cd598fe95e36177efb9fdb436f2cf06a27c6a32cb1a0906e83ecc2",
+    "source_sha256": "382bf25a50715fafbc577b2a102836e4ae68aded4d167bcae32da3e18497e1fa"
+  },
+  "found-b192757edf026eb2c378": {
+    "style": "tomeka-stock",
+    "label": "In stock",
+    "bbox": [
+      0.00625,
+      0.91625,
+      0.2875,
+      0.98625
+    ],
+    "sample_sha256": "6d6a958034a1acfd9324ccfbb70239065ae1412b6f122ea99345ef5e65c5c945",
+    "source_sha256": "7beb48dd799a6ccec0ecc64ba1b71fa82f69dcf9f1e4e145750a9a3fab1b2812"
+  },
+  "found-d24e0ee1f372b5bb9eb5": {
+    "style": "tomeka-store",
+    "label": "Tomeka Tide Office Mall Store",
+    "bbox": [
+      0.31,
+      0.9475,
+      0.98625,
+      0.995
+    ],
+    "sample_sha256": "959036410c7dc8396fe025cc3f7eda0d8181adf3f2b246f94fa4b1d1d93ba3cd",
+    "source_sha256": "7beb48dd799a6ccec0ecc64ba1b71fa82f69dcf9f1e4e145750a9a3fab1b2812"
+  },
+  "found-6d94e457f16f02f4be87": {
+    "style": "gcc",
+    "label": "GCC model store",
+    "bbox": [
+      0.13849545454545478,
+      0.9499772727272728,
+      0.5659590909090919,
+      1
+    ],
+    "sample_sha256": "b90fa18a19f0c3f21d81dcd74696993475e3d96683e4fa540c736e6cd1390168",
+    "source_sha256": "09d66b4557373f91f1d3a85a46a22977f8df73ae27d20f6ae87aa971e74e1464"
+  },
+  "found-3750a85ca50bb89f1d98": {
+    "style": "gcc-stock",
+    "label": "In stock",
+    "bbox": [
+      0.6825,
+      0.92125,
+      1,
+      0.9925
+    ],
+    "sample_sha256": "411c844892fb80bf634ea1bfecec0fa62b178cd66e256ba3eaa1308e36ec91ca",
+    "source_sha256": "25077b55af6a9016a166f34435cc99080b6a736c30a881164af23cd5a21b9fca"
+  },
+  "recrop-ad526db9cecd4bc3952a06fe662c9dca": {
+    "style": "gcc-stock",
+    "label": "In stock",
+    "bbox": [
+      0.6762863636363641,
+      0.9149454545454546,
+      1,
+      0.999518181818182
+    ],
+    "sample_sha256": "8f4f5369239059390578ffea679f78cf86085fd1d07097336d02ec54cc14a456",
+    "source_sha256": "0f857a03cbaa9b9a2ac005a9bf17a74d16029448647d89d6ba6dff0fe4ab790e"
+  },
+  "recrop-a0faa1a276864cbb835522b99c279760": {
+    "style": "gcc-stock",
+    "label": "In stock",
+    "bbox": [
+      0.6765527272727274,
+      0.915819090909091,
+      1,
+      0.9992009090909092
+    ],
+    "sample_sha256": "8ff605a240112da22d895f15cc0dce6f7eff62668d86b6277b418229092db88f",
+    "source_sha256": "09d66b4557373f91f1d3a85a46a22977f8df73ae27d20f6ae87aa971e74e1464"
+  },
+  "found-54a37ebd4251b0cbbdf2": {
+    "style": "orange-mitu",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.7325,
+      0.9225,
+      0.955,
+      0.9925
+    ],
+    "sample_sha256": "f40dc28fc80ea896b7c60c8e2d681060d1adcfcea1247f642b2bca5bc2a05a50",
+    "source_sha256": "c551348c8fb5e3e824ccddfa998b3515a58fef670b6af1866cd1b52ae387cd52"
+  },
+  "recrop-0fe4ae01c47f4f118655bc5d2f46f566": {
+    "style": "shipping",
+    "label": "Sent as soon as possible upon arrival",
+    "bbox": [
+      0.2665237818181817,
+      0.9447785818181818,
+      0.9830871999999995,
+      0.9932074181818181
+    ],
+    "sample_sha256": "77e4ccfbaca2c0db4ae5931125a6327045e950acd4c636e5eba109a03c870178",
+    "source_sha256": "8f531c7227d794c6622ac3240b2b6ad493d8500e4635f2096cfe8b4a7a3df5b8"
+  },
+  "found-d949676fe4f2d2360346": {
+    "style": "222-purple",
+    "label": "222Toy",
+    "bbox": [
+      0.679,
+      0.905,
+      0.974,
+      0.979
+    ],
+    "sample_sha256": "a799e0af0cfda2544bee189aa43309be853e655160790d358d8e03a7bdec5734",
+    "source_sha256": "96de39dea658faac963df12dea97ab293da8b2f813410d0510d38d45c8bb7730"
+  },
+  "recrop-96791a09d4674cfd9daba53c9ebdfd0e": {
+    "style": "222-purple",
+    "label": "222Toy",
+    "bbox": [
+      0.679,
+      0.905,
+      0.974,
+      0.979
+    ],
+    "sample_sha256": "e4a2f8d412824798537907ba9a86e15ffc24209b1303cb1fadd9c403082f6904",
+    "source_sha256": "bf42882a4035ae8453f75730d289dc2f29200f6fcb7faafd0b7e025018faf78b"
+  },
+  "found-fd72b8c93f24d50fe0c1": {
+    "style": "mr-tan",
+    "label": "Mr. Li&#39;s Studio Store",
+    "bbox": [
+      0.21986,
+      0.0008000000000000021,
+      0.86314,
+      0.0692
+    ],
+    "sample_sha256": "2b46242aedc1757c78415fd29046c7c64ea70ccc1ed2786daccda1fef0e93d74",
+    "source_sha256": "8f531c7227d794c6622ac3240b2b6ad493d8500e4635f2096cfe8b4a7a3df5b8"
+  },
+  "found-6525bd1a756113e069c4": {
+    "style": "tf-pink",
+    "label": "TF Transformers Studio Store",
+    "bbox": [
+      0.0,
+      0.90875,
+      0.78875,
+      1
+    ],
+    "sample_sha256": "efa140124e841e4e6b4d53ad4a4c5980eeff022d56068a4792328ac0436eacda",
+    "source_sha256": "5e9545783303c5285a980beb76b682c8bfbe2f382d5f242b6f887c19e7dbe246"
+  },
+  "found-7138dbd3669cf80b3bdc": {
+    "style": "tf-pink",
+    "label": "TF Transformers Studio Store",
+    "bbox": [
+      0.0,
+      0.90875,
+      0.7875,
+      1
+    ],
+    "sample_sha256": "25496775eeba956a1fc1418ea248c929f0f11a08e7291cf15b74d687c62d828f",
+    "source_sha256": "efb97efbefb1f0371ac3d5a8699ab52c5dba77c5b608374cf5e20b14685dd718"
+  },
+  "found-970d907beed7a63559f8": {
+    "style": "tf-pink",
+    "label": "TF Transformers Studio Store",
+    "bbox": [
+      0.0,
+      0.91625,
+      0.78875,
+      1
+    ],
+    "sample_sha256": "edf0bc77079953f79e07a16a479a6698996c2c324e012d979bcc60ecde4a16a5",
+    "source_sha256": "45b2fd5f3ade433d5048926caa8fda440977a99fd616b45dc11d62423acc82c0"
+  },
+  "found-0cfb1c05d60e78fd2f35": {
+    "style": "tf-pink",
+    "label": "TF Transformers Studio Store",
+    "bbox": [
+      0.0,
+      0.91375,
+      0.7875,
+      1
+    ],
+    "sample_sha256": "1f9497182776e958906b94d6c1fca450fce407d765901cecedd8358b5b84712c",
+    "source_sha256": "2a479eb678523825bb9bb8837fa5431f9dc2ab759f911204708f4c083bde883c"
+  },
+  "found-4330bf1659f2097a34a0": {
+    "style": "tf-pink",
+    "label": "TF Transformers Studio Store",
+    "bbox": [
+      0.0,
+      0.91375,
+      0.7875,
+      1
+    ],
+    "sample_sha256": "081e6483e9313ff3d2b55af896bdda3732090ce57ebeb93a6e8618eca00a3da7",
+    "source_sha256": "322e02ac596ec119b1c50b23cf77952965105e7d382915ad3cacdd350e584ece"
+  },
+  "recrop-d872ef9ae40448eea87f0f1706e597fc": {
+    "style": "tf-pink",
+    "label": "TF Transformers Studio Store",
+    "bbox": [
+      0.0,
+      0.91125,
+      0.7875,
+      1
+    ],
+    "sample_sha256": "cdfe5eea87f62415e6b7a833240b214c1fe991428401ddf382570241010ecd2b",
+    "source_sha256": "d8d0b8cd58171aad598f8df3be7f9c88cc8cf54015f60387755f2c94da9f39c3"
+  },
+  "found-f31d2defbc748c6cedb2": {
+    "style": "gk-yellow",
+    "label": "GK Robot Toy Store",
+    "bbox": [
+      0.4975,
+      0.91,
+      0.96125,
+      0.975
+    ],
+    "sample_sha256": "31de4a51b8ff4b97dcd30996247b9361ca70648592449db333857be3c766cdfa",
+    "source_sha256": "33446aa6a4d48968e2ea684ca785db395558eb3b389b3f07a00b792fe11256e4"
+  },
+  "found-8af1ab4debb17770e0c5": {
+    "style": "gk-yellow",
+    "label": "GK Robot Toy Store",
+    "bbox": [
+      0.4975,
+      0.91,
+      0.96125,
+      0.975
+    ],
+    "sample_sha256": "8563daf6b85b2ab6101947fef43e7595a9bbf4961fb80784cdfc79daa583e515",
+    "source_sha256": "6f7181d0b66d23c29f24216d5f7365155543478ad4970b16e3cbc842830c7844"
+  },
+  "found-a5c2e481bc3de00e5fbc": {
+    "style": "gcc",
+    "label": "GCC model store",
+    "bbox": [
+      0.146,
+      0.96,
+      0.602,
+      0.997
+    ],
+    "sample_sha256": "d1b01ad555a51bbbb84c7b356fac4495fef85346c08cd69aae029d2201524177",
+    "source_sha256": "0f857a03cbaa9b9a2ac005a9bf17a74d16029448647d89d6ba6dff0fe4ab790e"
+  },
+  "found-4d03d361c681d57fa80e": {
+    "style": "gcc",
+    "label": "GCC model store",
+    "bbox": [
+      0.14,
+      0.952,
+      0.58,
+      1.0
+    ],
+    "sample_sha256": "ab15920c9b6872ca8878d06b5199a90cc8e73ad9e34c320df54e6d8ddb479371",
+    "source_sha256": "25077b55af6a9016a166f34435cc99080b6a736c30a881164af23cd5a21b9fca"
+  },
+  "recrop-gcc-pink-full": {
+    "style": "gcc",
+    "label": "GCC model store",
+    "bbox": [
+      0.14,
+      0.95,
+      0.575,
+      0.99875
+    ],
+    "sample_sha256": "e3be820dd3473232c5df9f3302d7954dc7ded593492106215f87fd41367c19a2",
+    "source_sha256": "0f857a03cbaa9b9a2ac005a9bf17a74d16029448647d89d6ba6dff0fe4ab790e"
+  },
+  "found-dc0ea0435e7de2e6e930": {
+    "style": "mitu-black",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.79625,
+      0.93375,
+      0.97375,
+      0.9825
+    ],
+    "sample_sha256": "5a185442c0c4c51ff990fcf045457ae898b26e8354035919396a8031365ff380",
+    "source_sha256": "1c74fa32d8f88b1e5ac128d706f682eaa67f6acdddb0b312586216249762f56f"
+  },
+  "found-a95d716abbbb87192ac8": {
+    "style": "mitu-black",
+    "label": "迷兔模玩",
+    "bbox": [
+      0.79625,
+      0.93375,
+      0.97375,
+      0.9825
+    ],
+    "sample_sha256": "38e14e2646e40ecb73a8aa4815e50c064eb12c3d2962e58c13691b05e4382d6a",
+    "source_sha256": "107d74d92dd4b97bb81b51ebe9f85a4a81a2045fead23fffdde1d5cceaf67eb8"
+  },
+  "found-287ba1c4dc9ffb2684d9": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.1075,
+      0.30625,
+      0.33875,
+      0.475
+    ],
+    "sample_sha256": "5f84af9da862d9887d57e15563bce590e41837f0e55be8553cfea6b381833d1b",
+    "source_sha256": "a5e6586e1fba1e7cdc872453eef26abeb0591034c9f954ff172b3874f1d9e7c0",
+    "positions": [
+      [
+        0.1075,
+        0.30625,
+        0.33875,
+        0.475
+      ],
+      [
+        0.65,
+        0.59,
+        0.88125,
+        0.75875
+      ]
+    ],
+    "source_only": true
+  },
+  "found-8f0d11e63dfa4ca0c5c1": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.49875,
+      0.1325,
+      0.73,
+      0.30125
+    ],
+    "sample_sha256": "b85d01b065aa54e2bb1aa2c18af79aa05957d24f1ecff8d80edcf0376c1cc964",
+    "source_sha256": "8d21bd4ce114a53b2d1cc35491f201946bf95a5929de0ab843ddc7325df82fa0",
+    "positions": [
+      [
+        0.49875,
+        0.1325,
+        0.73,
+        0.30125
+      ],
+      [
+        0.17125,
+        0.66125,
+        0.4025,
+        0.83
+      ]
+    ],
+    "source_only": true
+  },
+  "found-d31c67fbeef7e09396cf": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.49875,
+      0.1325,
+      0.73,
+      0.30125
+    ],
+    "sample_sha256": "84a9b0a67dca0dad6cfb4a2737ba332b50ad62b17fa8f838abca17ae335f0414",
+    "source_sha256": "18d2f8f7c4b7a8407fbae50308b31e9ab428bfd07cd47504a79eb4f4c8a225d2",
+    "positions": [
+      [
+        0.49875,
+        0.1325,
+        0.73,
+        0.30125
+      ],
+      [
+        0.17125,
+        0.66125,
+        0.4025,
+        0.83
+      ],
+      [
+        0.65,
+        0.59,
+        0.88125,
+        0.75875
+      ]
+    ],
+    "source_only": true
+  },
+  "found-96a3837246a802a49125": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.49875,
+      0.1325,
+      0.73,
+      0.30125
+    ],
+    "sample_sha256": "f4d006b316473d475d797530e36802724f7c7b70029916f0fbf0d5530cc41c16",
+    "source_sha256": "9f268eaafac697179bb69d6a5b68b1aa9c309905579e0c5a24b923502d8269c4",
+    "positions": [
+      [
+        0.49875,
+        0.1325,
+        0.73,
+        0.30125
+      ],
+      [
+        0.65,
+        0.59,
+        0.88125,
+        0.75875
+      ],
+      [
+        0.1075,
+        0.30625,
+        0.33875,
+        0.475
+      ]
+    ],
+    "source_only": true
+  },
+  "found-20def9a42c7d93fc805c": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.1075,
+      0.30625,
+      0.33875,
+      0.475
+    ],
+    "sample_sha256": "8ff36bc4ae5b1bc18b5dfe2fb10949f5619280aaf29eb03b5d31b7a563d57c8b",
+    "source_sha256": "c5528ae84dae1cc866a6a07f614544323da0466d66ace58faae9102a3afa783a",
+    "positions": [
+      [
+        0.1075,
+        0.30625,
+        0.33875,
+        0.475
+      ],
+      [
+        0.65,
+        0.59,
+        0.88125,
+        0.75875
+      ]
+    ],
+    "source_only": true
+  },
+  "recrop-2387100a79f44c64bb8761468f85fc91": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.49875,
+      0.1325,
+      0.73,
+      0.30125
+    ],
+    "sample_sha256": "effdd2779f14c459c9ede4804ee386d45c16b6becb9c6142204662c22fc0b1ea",
+    "source_sha256": "b638704e028a1487097812045bafa04d658d566ef6ab6dc946532b1c9aec2bc4",
+    "positions": [
+      [
+        0.49875,
+        0.1325,
+        0.73,
+        0.30125
+      ],
+      [
+        0.65,
+        0.59,
+        0.88125,
+        0.75875
+      ],
+      [
+        0.1075,
+        0.30625,
+        0.33875,
+        0.475
+      ],
+      [
+        0.17125,
+        0.66125,
+        0.4025,
+        0.83
+      ]
+    ],
+    "source_only": true
+  },
+  "recrop-ec38a3a8aee44f0699b8802173b34677": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.17125,
+      0.66125,
+      0.4025,
+      0.83
+    ],
+    "sample_sha256": "4ac31833c9fd08d2c875550295fc7c642d7dba61c9f963551ca9f3e749e33670",
+    "source_sha256": "9f268eaafac697179bb69d6a5b68b1aa9c309905579e0c5a24b923502d8269c4",
+    "positions": [
+      [
+        0.17125,
+        0.66125,
+        0.4025,
+        0.83
+      ]
+    ],
+    "source_only": true
+  },
+  "recrop-fa4ea29dc71941b4a440c707751e9ba4": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.49875,
+      0.1325,
+      0.73,
+      0.30125
+    ],
+    "sample_sha256": "12733d131f3327dd7a01f1399a27b59141fc424eae2ae23bec20fa5a5c597898",
+    "source_sha256": "f958077eabf445eb42a71a25092bb0dd9110ebe3dac43526248f2a1ec5d2c0a7",
+    "positions": [
+      [
+        0.49875,
+        0.1325,
+        0.73,
+        0.30125
+      ],
+      [
+        0.17125,
+        0.66125,
+        0.4025,
+        0.83
+      ]
+    ],
+    "source_only": true
+  },
+  "recrop-7f767ceef7ba48d6a2f41d28299d3f00": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.1075,
+      0.30625,
+      0.33875,
+      0.475
+    ],
+    "sample_sha256": "39b36b8d060ddd269e115206af59e997b893d6ce90e2717c1cb8bd4c7a37f45f",
+    "source_sha256": "18e22a6e4875b5a4c3f807bbacd5d32cdf8fd4738de3d7410804142c0d5c3288",
+    "positions": [
+      [
+        0.1075,
+        0.30625,
+        0.33875,
+        0.475
+      ],
+      [
+        0.17125,
+        0.66125,
+        0.4025,
+        0.83
+      ],
+      [
+        0.65,
+        0.59,
+        0.88125,
+        0.75875
+      ]
+    ],
+    "source_only": true
+  },
+  "recrop-f89f5a4856ff4ea4980859923fc1799a": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.17125,
+      0.66125,
+      0.4025,
+      0.83
+    ],
+    "sample_sha256": "a3f95be14effa1d46139db46124e55258a4bfb680cc31f729aa039b7a8dbb0eb",
+    "source_sha256": "bf42882a4035ae8453f75730d289dc2f29200f6fcb7faafd0b7e025018faf78b",
+    "positions": [
+      [
+        0.17125,
+        0.66125,
+        0.4025,
+        0.83
+      ],
+      [
+        0.65,
+        0.59,
+        0.88125,
+        0.75875
+      ]
+    ],
+    "source_only": true
+  },
+  "recrop-14bf7ea8e36d441299319ab0d32694ff": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.49875,
+      0.1325,
+      0.73,
+      0.30125
+    ],
+    "sample_sha256": "fa913a8b4e5c7b8d7576642ad9f0c46e6783e12a9e047a6444d5c6bb95c863ff",
+    "source_sha256": "c5528ae84dae1cc866a6a07f614544323da0466d66ace58faae9102a3afa783a",
+    "positions": [
+      [
+        0.49875,
+        0.1325,
+        0.73,
+        0.30125
+      ]
+    ],
+    "source_only": true
+  },
+  "recrop-6940cd9bfe5643aab9b7a5071760f137": {
+    "style": "222-diagonal",
+    "label": "222Toy · 浅蓝斜排",
+    "bbox": [
+      0.17125,
+      0.66125,
+      0.4025,
+      0.83
+    ],
+    "sample_sha256": "a7a8651a91bc8b7cf12555985649acaf03560b9f9912cca1520c501cfe1e14a1",
+    "source_sha256": "96de39dea658faac963df12dea97ab293da8b2f813410d0510d38d45c8bb7730",
+    "positions": [
+      [
+        0.17125,
+        0.66125,
+        0.4025,
+        0.83
+      ],
+      [
+        0.49875,
+        0.1325,
+        0.73,
+        0.30125
+      ],
+      [
+        0.65,
+        0.58875,
+        0.88125,
+        0.7575
+      ]
+    ],
+    "source_only": true
+  },
+  "found-a18a9ddeedf9998c7b30": {
+    "style": "say-upper",
+    "label": "Say Hi",
+    "bbox": [
+      0.037,
+      0.19,
+      0.285,
+      0.289
+    ],
+    "sample_sha256": "604ead612731bf0bce30940b8f0bd79b0f62f3f705521577b6cdabf2760df8bf",
+    "source_sha256": "a851073a4b3de0c97e738b8134cfea9dde783615108130ccb4e6d06f2ee600af"
+  },
+  "found-f851661a461fa17ce0b1": {
+    "style": "say-upper",
+    "label": "Say Hi",
+    "bbox": [
+      0.037,
+      0.19,
+      0.285,
+      0.289
+    ],
+    "sample_sha256": "3387c9dabfb77be3b1070c9bfa3b8b67cb080d8057190deb6e811384dbf17fe1",
+    "source_sha256": "a30a0107660f3c725f91727f276382ee3ee110d57483a6bb7de279352c3bfda1"
+  },
+  "recrop-059fdad5ca9946489a898adca8632ced": {
+    "style": "say-upper",
+    "label": "Say Hi",
+    "bbox": [
+      0.037,
+      0.19,
+      0.285,
+      0.289
+    ],
+    "sample_sha256": "34dfabb2d7285080aa0b4a0bc54af3f5ae9b3b4abda3a7ecca248ba164c061b4",
+    "source_sha256": "258ea7d9e163e6396544dda216546e91e21b51c481da5095c3262b772f39d4ef"
+  },
+  "say-hi-lower": {
+    "style": "say-lower",
+    "label": "Say Hi Toys",
+    "bbox": [
+      0.7513888888888889,
+      0.8402777777777778,
+      0.9243055555555556,
+      0.9493055555555555
+    ],
+    "sample_sha256": "bb65b258532573ee52ddd7c96a09ee5d35912ca0012629a47f0e80fd20d7c877",
+    "source_sha256": "d5dfc520280d38f58eb87e3c1c2ab6f053ad60eebc6d9e494f774993ee32a396"
+  },
+  "found-e7fd40ef684e06e3a0cb": {
+    "style": "say-lower",
+    "label": "Say Hi Toys",
+    "bbox": [
+      0.7361111111111112,
+      0.76875,
+      0.9243055555555556,
+      0.9493055555555555
+    ],
+    "sample_sha256": "f6a74e71f93dd7eb999792334f2cc92e7c3b2681c757f32f4185ed96e68dbb1f",
+    "source_sha256": "5d29cbece74f8c2f7a2d73aa8a5aa5ee40903ae0e917c4456865ab6f8afa4302"
+  },
+  "found-b4239624358e70d9fcbe": {
+    "style": "say-lower",
+    "label": "Say Hi Toys",
+    "bbox": [
+      0.7513888888888889,
+      0.8402777777777778,
+      0.9243055555555556,
+      0.9493055555555555
+    ],
+    "sample_sha256": "518f7742db097e3db389468601ab051c3e65e58d3a09b48e62055a1089e08968",
+    "source_sha256": "0fb41ed52acb5e53465ec707520321336d5070deeeb681ba0594b9f7904c9b49"
+  },
+  "found-366a5010076cbdcec79e": {
+    "style": "say-lower",
+    "label": "Say Hi Toys",
+    "bbox": [
+      0.7513888888888889,
+      0.8402777777777778,
+      0.9243055555555556,
+      0.9493055555555555
+    ],
+    "sample_sha256": "9c8829983afd670a274a58e1a3cfda55e3bcf052207ac671ad62b8ab605c98f3",
+    "source_sha256": "c781f33d4bb47ff7de77076ea7c68ea090d4608fb52571b4fc5939d28c1e74ff"
+  },
+  "recrop-1f356e3dadf0464884330a85d36b3fea": {
+    "style": "say-lower",
+    "label": "Say Hi Toys",
+    "bbox": [
+      0.7375,
+      0.76875,
+      0.9243055555555556,
+      0.9493055555555555
+    ],
+    "sample_sha256": "1883d57c10bf790903ba57f6027a007f4f91aebf50efcb2aaa85a710a6b9de0f",
+    "source_sha256": "e33fe54c5409f171c6f65616f0a6380b0db885a560b5eb77affaef41525385b2"
+  },
+  "found-389528a0566be952bd91": {
+    "style": "sf",
+    "label": "顺丰包邮",
+    "bbox": [
+      0.7870466321243523,
+      0.7544041450777202,
+      0.9518134715025907,
+      0.9808290155440414
+    ],
+    "sample_sha256": "1077c96eaf5bfc946e21debe1e4ec290e90bf6e51c6f90ec4f9dfa34e61acefe",
+    "source_sha256": "085945ae0c4209743b6e4c6d2824ff02608f61c9ee1ea9df3b955725a9d2aac1"
+  },
+  "found-a937ea369df59f400d43": {
+    "style": "sf",
+    "label": "顺丰包邮",
+    "bbox": [
+      0.8064766839378238,
+      0.7536269430051813,
+      0.944818652849741,
+      0.9341968911917099
+    ],
+    "sample_sha256": "c8ce96cb843fe4657e1ab41b9ab13fb45fc23541aba05de0ba02f73fe9b70bcf",
+    "source_sha256": "870ba5de39cb9773ba90f9fabe51a4c64b91552fbfec3da0e6745e0baf3dfea6"
+  },
+  "found-e3a4e167e9af78ec83f1": {
+    "style": "red-100",
+    "label": "100% NEW",
+    "bbox": [
+      0.09,
+      0.0675,
+      0.205,
+      0.13
+    ],
+    "sample_sha256": "e481eb61bfbb774861c6082a821218fe169a22ceb9cfc4f8a1b47edc236e0dc2",
+    "source_sha256": "22e33f5cf037d309443c13301065269cc504731ffac362068788b8a10a6b4dc5"
+  },
+  "found-42ec4867acba7ab6b81a": {
+    "style": "red-100",
+    "label": "100% NEW",
+    "bbox": [
+      0.0925,
+      0.06375,
+      0.21125,
+      0.12875
+    ],
+    "sample_sha256": "1dcb32729e4697cc8b0b82e5c3ab5a898ae69a6e9e6da2dfd7dd15f7d40d46a0",
+    "source_sha256": "7c4917748a936e79f82c7c2873c549b0b0ab75619ef723b2bdf700aaaec4895a"
+  },
+  "found-380d0f3b962241eb0afb": {
+    "style": "red-100",
+    "label": "100% NEW",
+    "bbox": [
+      0.09,
+      0.065,
+      0.195,
+      0.1225
+    ],
+    "sample_sha256": "48aa4ef1ab46250ed0b09290a1a873247de8f650581ab73fd0356c8c793d3b51",
+    "source_sha256": "51422d07032770c3f6b39aadb716179d68c025cda025e0ef18c9ff0b0a02e69b"
+  },
+  "found-81071d917c0a526337c1": {
+    "style": "post-red",
+    "label": "新品上市 顺丰包邮（非偏远）",
+    "bbox": [
+      0.23875,
+      0.88,
+      0.77375,
+      0.92375
+    ],
+    "sample_sha256": "4cb58a9d561dfccbf80a06100b671bafdf0d279fd4f108b5f13459784e471900",
+    "source_sha256": "6a75053e97afcdcf32d278f138f61a847dee71136f40e26d641b3be4ca06f7d2"
+  },
+  "found-432e486d4a042bc7e7b0": {
+    "style": "post-red",
+    "label": "新品上市 顺丰包邮（非偏远）",
+    "bbox": [
+      0.23875,
+      0.88,
+      0.77375,
+      0.9225
+    ],
+    "sample_sha256": "83c420f2b89d9ec4b063bdf0096dd1dd8a9c2a5586273cf0058431995a65f990",
+    "source_sha256": "5b0334bd81dd768fca4848e7da3c247b78ded34c0b63f39cbeae87212ec9739e"
+  }
+}

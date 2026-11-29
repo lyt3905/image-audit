@@ -201,7 +201,7 @@ class LocalExecutor:
             else:
                 from mye_c_automation.main_preprocessing import count_exception,verify_receipt
                 if plan['precondition'].get('main_count_preflight'):verify_receipt(self.root,plan)
-                checked=verify_snapshot(after,before=current,allow_existing_main_excess=count_exception(current,plan),plan=plan)
+                checked=verify_snapshot(after,before=current,allow_existing_empty_detail=count_exception(current,plan),plan=plan)
             atomic_json(self.root / 'final_check.json', checked)
             if not checked['ok']:
                 raise ValueError('final check failed')

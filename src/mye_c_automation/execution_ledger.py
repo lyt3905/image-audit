@@ -1,9 +1,52 @@
 """Account/PID idempotency survives job IDs, output roots and process restarts."""
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path
 import sqlite3
-from mye_c_automation.account_coordination import DEFAULT_DIRECTORY
+from mye_c_automation.account_coordination import account_lock, execution_roots
+
+_LEDGER_NAME = 'mye_c_automation.execution_ledger.sqlite'
+_bound_path = ContextVar('execution_ledger_path', default=None)
+
+
+def _ledger_paths():
+    return tuple(root / 'ledger' / _LEDGER_NAME for root in execution_roots())
+
+
+def _identity_records(path, account, shop, pid):
+    if not path.is_file():
+        return None, None
+    with closing(sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)) as database:
+        principal = (account, shop, pid)
+        execution = database.execute(
+            'SELECT job FROM executions WHERE account=? AND shop=? AND pid=?', principal).fetchone()
+        first_main = database.execute(
+            'SELECT job FROM scheduled_first_main WHERE account=? AND shop=? AND pid=?', principal).fetchone()
+        return execution, first_main
+
+
+@contextmanager
+def bind_existing_ledger(account, shop, pid, resume_job=None):
+    """Keep a prior product on its original ledger, including exact-job recovery."""
+    primary, *legacy = _ledger_paths()
+    selected = primary
+    if legacy:
+        with account_lock(account):
+            found = {path: records for path in (primary, *legacy)
+                     if any(records := _identity_records(path, account, shop, pid))}
+            exact = [path for path, (execution, _) in found.items() if execution == (resume_job,)]
+            choices = exact or list(found)
+            if len(choices) > 1:
+                raise ValueError('EXECUTION_LEDGER_CONFLICT')
+            if choices:
+                selected = choices[0]
+    token = _bound_path.set(selected)
+    try:
+        yield
+    finally:
+        _bound_path.reset(token)
 
 def operation_digest(plan):
     post=dict(plan.get('post_actions') or {})
@@ -14,7 +57,7 @@ def operation_digest(plan):
 
 class ExecutionLedger:
     def __init__(self,path=None):
-        path=Path(path or DEFAULT_DIRECTORY.parent/'mye_c_automation.execution_ledger.sqlite');path.parent.mkdir(parents=True,exist_ok=True)
+        path=Path(path or _bound_path.get() or _ledger_paths()[0]);path.parent.mkdir(parents=True,exist_ok=True)
         self.db=sqlite3.connect(path,timeout=30,isolation_level=None)
         self.db.execute('CREATE TABLE IF NOT EXISTS executions (account TEXT, shop INTEGER, pid INTEGER, job TEXT, before_hash TEXT, operation TEXT, state TEXT, PRIMARY KEY(account,shop,pid))')
         self.db.execute('CREATE TABLE IF NOT EXISTS execution_job_locations (job TEXT PRIMARY KEY, directory TEXT NOT NULL)')

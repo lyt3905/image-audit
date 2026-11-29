@@ -9,17 +9,21 @@ from mye_c_automation.ai_judge.client import JudgeClient
 from mye_c_automation.budget_manager import BudgetManager
 
 
-def staged_reply(value, phase):
+def staged_reply(value, phase, *, whole_image_overlay_scan=False):
     from mye_c_automation.ai_judge.staged_vision import INITIAL
     from mye_c_automation.ai_judge.image_action_decision import mark_disposition, mark_owner
 
-    if phase == 'initial':
-        return {key: value[key] for key in INITIAL}
-    if phase == 'quality':
-        return dict(decision='MATCH' if all(value['checks'].values()) else 'MISMATCH',
-                    abstain=value.get('abstain', False), checks=value['checks'],
-                    residual_watermarks=staged_reply(dict(watermarks=value.get('residual_watermarks', []),
-                        preserve_regions=[], reason='Fixture review'), 'planning')['watermarks'], reason='Fixture review')
+    if phase in {'initial', 'quality'}:
+        if phase == 'initial':
+            result={key: value[key] for key in INITIAL}
+        else:
+            result=dict(decision='MATCH' if all(value['checks'].values()) else 'MISMATCH',
+                abstain=value.get('abstain', False), checks=value['checks'],
+                residual_watermarks=staged_reply(dict(watermarks=value.get('residual_watermarks', []),
+                    preserve_regions=[], reason='Fixture review'), 'planning')['watermarks'], reason='Fixture review')
+        if whole_image_overlay_scan:
+            result['overlay_scan']=value.get('overlay_scan',dict(status='NONE',regions=[]))
+        return result
     marks = []
     for i, mark in enumerate(value['watermarks']):
         disposition = mark_disposition(mark)
@@ -36,12 +40,14 @@ def reply_for_prompt(value, text):
     if '\nOUTPUT_JSON_SCHEMA:\n' in text:
         schema = json.loads(text.split('\nOUTPUT_JSON_SCHEMA:\n', 1)[1].split('\n', 1)[0])
         required = set(schema.get('required', []))
+        whole_image_overlay_scan='overlay_scan' in required
+        required.discard('overlay_scan')
         if required == {'decision', 'visual_class', 'retail_box_status', 'sku_suitability', 'abstain', 'reason'}:
-            return staged_reply(value, 'initial')
+            return staged_reply(value, 'initial',whole_image_overlay_scan=whole_image_overlay_scan)
         if required == {'watermarks', 'preserve_regions', 'reason'}:
             return staged_reply(value, 'planning')
         if required == {'decision', 'abstain', 'checks', 'residual_watermarks', 'reason'}:
-            return staged_reply(value, 'quality')
+            return staged_reply(value, 'quality',whole_image_overlay_scan=whole_image_overlay_scan)
     return value
 
 def observation(item, decision='KEEP', **changes):
@@ -64,12 +70,16 @@ class VisionTests(unittest.TestCase):
         self.root=Path(self.tmp.name);p=self.root/'source.png';Image.new('RGB',(96,96),'white').save(p)
         self.item=dict(id='IMG_1',task_type='image_action_decision',local=str(p),sha256=hashlib.sha256(p.read_bytes()).hexdigest(),image_type='MAIN',evidence_ids=['SOURCE'])
         self.budget=BudgetManager({'ai_requests':30,'full_resolution_images':20});self.addCleanup(self.budget.close)
+        self.budget.configure_model_budget(dict(mode='RECORD_ONLY',usage_source='FAKE_TRANSPORT'),'vision-test')
 
-    def client(self, callback):
+    def client(self, callback, *, wire=None):
         calls=[]
         def transport(model,item,context):
             calls.append((model,copy.deepcopy(context)))
-            result=callback(model,item)
+            if wire is not None: wire.append(item)
+            result=callback(model,self.item)
+            if isinstance(result,dict) and result.get('schema_version')=='image-action-decision.v2':
+                result=staged_reply(result,item['task_type'].removeprefix('vision_'),whole_image_overlay_scan=item.get('whole_image_overlay_scan',False))
             return {'choices':[{'message':{'content':json.dumps(result)}}],'usage':{'prompt_tokens':10,'completion_tokens':10,'total_tokens':20}}
         return JudgeClient(self.budget,self.root/'cache',transport=transport,retries=0),calls
 
@@ -78,13 +88,13 @@ class VisionTests(unittest.TestCase):
         return decide(client,self.item,{'pid':1,'descriptionJson':'EXCLUDED'})
 
     def test_keep_uses_only_deepseek(self):
-        client,calls=self.client(lambda m,i:observation(i))
+        client,calls=self.client(lambda m,i:staged_reply(observation(i),'initial'))
         self.assertEqual(self.decide(client)['decision'],'KEEP')
         self.assertEqual([m for m,_ in calls],['deepseek-v4.1-flash'])
         self.assertNotIn('descriptionJson',calls[0][1])
 
     def test_delete_uses_deepseek_without_second_reviewer(self):
-        client,calls=self.client(lambda m,i:observation(i,'DELETE' if m==client.models[0] else 'KEEP'))
+        client,calls=self.client(lambda m,i:staged_reply(observation(i,'DELETE' if m==client.models[0] else 'KEEP'),'initial'))
         self.assertEqual(self.decide(client)['decision'],'DELETE')
         self.assertEqual([c[0] for c in calls],list(client.models))
         self.assertNotIn('primary_result',calls[0][1])
@@ -101,7 +111,7 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(len(calls),1)
 
     def test_uncertain_box_attribute_does_not_override_model_keep(self):
-        client,calls=self.client(lambda m,i:observation(i,retail_box_status='UNCERTAIN') if m==client.models[0] else observation(i))
+        client,calls=self.client(lambda m,i:staged_reply(observation(i,retail_box_status='UNCERTAIN'),'initial'))
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP');self.assertEqual(len(calls),1)
         self.assertEqual(result['observation']['retail_box_status'],'UNCERTAIN')
@@ -113,7 +123,7 @@ class VisionTests(unittest.TestCase):
 
     def test_cache_reused_and_context_invalidates_without_description(self):
         from mye_c_automation.ai_judge.image_action_decision import decide
-        client,calls=self.client(lambda m,i:observation(i))
+        client,calls=self.client(lambda m,i:staged_reply(observation(i),'initial'))
         self.decide(client);self.decide(client)
         self.assertEqual(len(calls),1)
         decide(client,self.item,{'pid':1,'identityJson':{'modelCode':'changed'}})
@@ -127,11 +137,11 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(decide(client,self.item,{})['decision'],'REVIEW')
         self.assertEqual(calls,list(client.models))
 
-    def test_numeric_score_and_unknown_class_are_recorded_without_overriding_keep(self):
-        client,calls=self.client(lambda m,i:observation(i,confidence=.8))
+    def test_score_free_decision_and_unknown_class_preserve_keep(self):
+        client,calls=self.client(lambda m,i:staged_reply(observation(i),'initial'))
         self.assertEqual(self.decide(client)['decision'],'KEEP');self.assertEqual(len(calls),1)
         self.item['purpose']='unknown-class'
-        client,_=self.client(lambda m,i:observation(i,visual_class='UNKNOWN'))
+        client,_=self.client(lambda m,i:staged_reply(observation(i,visual_class='UNKNOWN'),'initial'))
         result=self.decide(client)
         self.assertEqual(result['decision'],'KEEP')
         self.assertEqual(result['observation']['visual_class'],'UNKNOWN')
@@ -157,7 +167,7 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(row['decision_confidence'],.8)
 
     def test_conflicting_confidences_cannot_be_rescued_by_second_model(self):
-        client,calls=self.client(lambda model,item: observation(item,confidence=.86,decision_confidence=.8) if model==client.models[0] else observation(item))
+        client,calls=self.client(lambda model,item: dict(staged_reply(observation(item),'initial'),confidence=.86,decision_confidence=.8))
         decision=self.decide(client)
         self.assertEqual(decision['decision'],'REVIEW')
         self.assertEqual(calls[0][0],client.models[0])
@@ -179,19 +189,18 @@ class VisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate(invalid,self.item)
 
     def test_prompt_does_not_receive_legacy_contract(self):
-        import os
-        from unittest.mock import patch
-        client,calls=self.client(lambda m,i:observation(i))
-        from mye_c_automation.ai_judge.image_action_decision import PROMPT
-        client.budget._load_model_budget=lambda:None
-        captured=[]
-        def model_call(model,endpoint,pid,images,limit,metadata,send):
-            # Inspect prompt construction without dispatching any connection.
-            captured.append(metadata);return {}
-        with patch.dict(os.environ,{'VLM_API_KEY':'FAKE'}),patch.object(client.budget,'model_call',side_effect=model_call):
-            client._request(client.models[0],self.item,{'descriptionJson':'EXCLUDED'})
-        expected=PROMPT+'\n'+json.dumps(__import__('mye_c_automation.ai_judge.client',fromlist=['safe_payload']).safe_payload(self.item,{'descriptionJson':'EXCLUDED'}),ensure_ascii=False)
-        self.assertEqual(captured[0]['prompt_sha256'],hashlib.sha256(expected.encode()).hexdigest())
+        from mye_c_automation.ai_judge.staged_vision import phase_prompt
+        wire=[]
+        client,_=self.client(lambda m,i: staged_reply(observation(i),'initial'),wire=wire)
+        self.assertEqual(self.decide(client)['decision'],'KEEP')
+        prompt=wire[0]['messages'][0]['content'][0]['text']
+        prefix=phase_prompt('initial')+'\n'
+        self.assertTrue(prompt.startswith(prefix))
+        self.assertNotIn('EXCLUDED',prompt)
+        self.assertNotIn('descriptionJson',json.loads(prompt[len(prefix):])['context'])
+        self.assertEqual(wire[0]['prompt_sha256'],hashlib.sha256(prompt.encode()).hexdigest())
+        with self.assertRaisesRegex(ValueError,'STAGED_VISION_REQUIRED'):
+            client._request(client.models[0],self.item,{})
 
 
 if __name__=='__main__':unittest.main()

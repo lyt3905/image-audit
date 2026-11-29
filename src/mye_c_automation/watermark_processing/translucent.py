@@ -285,7 +285,7 @@ def try_repair(source, observation, destination, *, max_mask_area, lama=None):
         residual = np.clip(estimated-corrected,0,45)
         low_gradient = ~cv2.dilate((gradient>100).astype(np.uint8),np.ones((3,3),np.uint8)).astype(bool)
         eligible = ((glyph>.45) & (residual>=5) & low_gradient & target
-                    & ~hard[window] & alpha_safe & (cut<240) & (cut>=reference-48))
+                    & ~structure & ~hard[window] & alpha_safe & (cut<240) & (cut>=reference-48))
         budget = min(int(.01*gray.size), int(max_mask_area*gray.size)-int(np.any(base!=original,axis=2).sum()))
         if budget>0 and eligible.any():
             indices = np.flatnonzero(eligible)
@@ -329,7 +329,7 @@ def try_repair(source, observation, destination, *, max_mask_area, lama=None):
                    mask_sha256=result['mask_sha256'], changed_pixels=int(mask.sum()),
                    scope='BACKGROUND_AND_LAMA' if supplement.any() else 'BACKGROUND_ONLY',
                    lama_pixels=int(supplement.sum()), watermark_id=mark['watermark_id'],
-                   geometry_version=1,
+                   geometry_version=2,
                    pixel_verified_bounds=list(line),
                    planned_bounds=list(bounds), search_bounds=[sx0,sy0,sx1,sy1],
                    crop_bounds=[left,top,right,bottom],
@@ -388,6 +388,7 @@ def verify_protection(source, candidate, mask_path, observation, repair=None):
                             or local.sum()!=receipt['lama_pixels'] or local.sum()>int(.01*changed.size)
                             or not np.array_equal(after[~local],stage[~local])
                             or (local[window]&local_edges).any()
+                            or (receipt.get('geometry_version')==2 and (local[window]&structure).any())
                             or (base_changed[window]&structure).any() or (base_changed&protected).any()):
                         raise ValueError('TRANSLUCENT_SUPPLEMENT_SCOPE')
             elif (changed[window]&structure).any():
